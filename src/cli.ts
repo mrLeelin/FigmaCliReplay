@@ -8,6 +8,8 @@ import { WebSocket } from "ws";
 
 import { DEFAULT_HOST, DEFAULT_PORT, LOCAL_DIR, PLUGIN_ROOT, SERVER_VERSION } from "./config.js";
 import { runPluginCommand } from "./cliPlugin.js";
+import { workflowCommands, workflowFlags } from "./cliWorkflowCatalog.js";
+import { runWorkflow } from "./cliWorkflows.js";
 import { getLoggingRuntime } from "./logging/loggingRuntime.js";
 import type { OperationScope } from "./logging/operationScope.js";
 import { RELAY_CLI_PATH, RELAY_PROTOCOL_VERSION, RelayProtocolError } from "./relayProtocol.js";
@@ -41,6 +43,7 @@ async function main(): Promise<void> {
     const { values, positionals } = parseArgs({
       allowPositionals: true,
       options: {
+        ...Object.fromEntries(Object.entries(workflowFlags).map(([flag, schema]) => [flag, { type: schema.type === "boolean" ? "boolean" : "string" }])),
         help: { type: "boolean" }, url: { type: "string" }, timeout: { type: "string" },
         "session-id": { type: "string" }, "file-key": { type: "string" },
         all: { type: "boolean" }, node: { type: "string" }, depth: { type: "string" },
@@ -78,13 +81,14 @@ async function main(): Promise<void> {
     }
     if (values.kind !== undefined || values.search !== undefined) throw new RelayProtocolError("USAGE", "--kind and --search are discovery options; use commands.");
     const pluginCommand = command.startsWith("plugin-");
+    const workflow = workflowCommands.some(entry => entry.name === command);
     const nodeCommand = command === "figma-inspect" || command === "figma-screenshot";
-    if ((pluginCommand || nodeCommand) && [values["session-id"], values["file-key"]].some(id => id !== undefined && !id.trim())) {
+    if ((pluginCommand || nodeCommand || workflow) && [values["session-id"], values["file-key"]].some(id => id !== undefined && !id.trim())) {
       throw new RelayProtocolError("USAGE", "Target IDs cannot be empty.");
     }
     const definition = commandDefinitions.find(entry => entry.name === command)!;
     for (const flag of Object.keys(values)) {
-      if ((pluginCommand || nodeCommand || ["all", "node", "depth"].includes(flag)) && flag !== "json" && !definition.options.includes(flag)) {
+      if ((workflow || pluginCommand || nodeCommand || Object.hasOwn(workflowFlags, flag) || ["all", "node", "depth"].includes(flag)) && flag !== "json" && !definition.options.includes(flag)) {
         throw new RelayProtocolError("USAGE", command + " does not support --" + flag);
       }
     }
@@ -97,8 +101,8 @@ async function main(): Promise<void> {
         : { target: { nodeId: target.nodeId } });
       positionals[0] = "figma-command";
     }
-    if ((positionals[0].startsWith("task-") || positionals[0].startsWith("psd-")) && !values["task-id"]) throw new RelayProtocolError("USAGE", "--task-id is required.");
-    if (positionals[0].startsWith("psd-")) {
+    if (!workflow && (positionals[0].startsWith("task-") || positionals[0].startsWith("psd-")) && !values["task-id"]) throw new RelayProtocolError("USAGE", "--task-id is required.");
+    if (!workflow && positionals[0].startsWith("psd-")) {
       if (values.payload || values["payload-file"] || values["job-type"]) throw new RelayProtocolError("USAGE", "PSD status commands use --task-id, not a job payload.");
       values["job-type"] = "psd.import." + (positionals[0] === "psd-status" ? "get" : positionals[0] === "psd-wait" ? "wait" : "cancel");
       values.payload = JSON.stringify({ taskId: values["task-id"] });
@@ -120,7 +124,7 @@ async function main(): Promise<void> {
       try { const parsed = JSON.parse(values.payload); if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(); job = parsed; }
       catch { throw new RelayProtocolError("USAGE", "--payload must be a JSON object."); }
     }
-    const timeout = Number(values.timeout ?? 15);
+    const timeout = Number(values.timeout ?? (workflow ? 120 : 15));
     let assetPaths: Record<string, string> | undefined;
     if (values["assets-file"]) {
       try {
@@ -137,6 +141,24 @@ async function main(): Promise<void> {
     }
     const tokenPath = process.env.FIGMA_RELAY_TOKEN_FILE ?? path.join(LOCAL_DIR, "admin-token.txt");
     const token = process.env.FIGMA_RELAY_TOKEN || (fs.existsSync(tokenPath) ? fs.readFileSync(tokenPath, "utf8").trim() : "");
+    if (workflow) {
+      const result = await runWorkflow(definition, values, job, assetPaths, parseNodeTarget, async (action, payload, requestId: string = randomUUID()) => {
+        const request = { type: "relay.request", requestId, operationId: operation.operationId, action, payload: { ...payload, timeout } };
+        operation.step("request-workflow", "Execute workflow step", { action, requestId, command });
+        const response = await callRelay(url.toString(), token, request, timeout, operation).catch(error => {
+          const code = error instanceof RelayProtocolError ? error.code : "CLI_ERROR";
+          throw new RelayProtocolError(code, String(error.message || error) + " [requestId=" + requestId + "]", error);
+        });
+        if (response.ok !== true || !isRecord(response.result)) {
+          const error = isRecord(response.error) ? response.error : {};
+          throw new RelayProtocolError(String(error.code || "QUERY_FAILED"), String(error.message || "Invalid Relay response") + " [requestId=" + requestId + "]");
+        }
+        return response.result;
+      });
+      logger.writeProtocolOutput({ ok: true, operationId: operation.operationId, result });
+      operation.succeed("Workflow completed", { command });
+      return;
+    }
     if (pluginCommand) {
       const result = await runPluginCommand({ command, root: PLUGIN_ROOT, timeout, all: values.all,
         sessionId: values["session-id"], fileKey: values["file-key"] }, async (action, payload, deadline) => {

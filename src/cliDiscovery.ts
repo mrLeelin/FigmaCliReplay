@@ -3,6 +3,7 @@ import { RELAY_CLI_PATH, RelayProtocolError } from "./relayProtocol.js";
 import { controlOperations } from "./cliControlCatalog.js";
 import { figmaOperations } from "./cliFigmaCatalog.js";
 import type { JsonSchema } from "./cliSchema.js";
+import { workflowCommands, workflowFlags } from "./cliWorkflowCatalog.js";
 
 interface Operation {
   name: string;
@@ -14,7 +15,7 @@ interface Operation {
   source: string;
 }
 
-interface CommandDefinition {
+export interface CommandDefinition {
   name: string;
   summary: string;
   usage: string;
@@ -30,6 +31,7 @@ const target = ["session-id", "file-key"];
 const submission = ["request-id", "detach"];
 const payload = ["payload", "payload-file", "assets-file"];
 const flags: Record<string, JsonSchema> = {
+  ...workflowFlags,
   all: { type: "boolean", description: "Include all connected files. Mutually exclusive with --file-key and --session-id." },
   node: { type: "string", description: "Figma node ID (12:34 or 12-34) or an https://www.figma.com/design/... URL with node-id. A URL also selects its file." },
   depth: { type: "integer", minimum: 0, maximum: 3, default: 1, description: "Child levels to include in node inspection." },
@@ -55,6 +57,7 @@ export const commandDefinitions: CommandDefinition[] = [
   { name: "describe", summary: "Describe one command or operation, including its JSON input contract", usage: "describe <name> [--json]", options: ["json"], examples: ["describe FIGMA_INSPECT_NODES", "describe unity.projects.list --json", "describe selection --json"] },
   { name: "help", summary: "Show general or command-specific help offline", usage: "help [command-or-operation] [--json]", options: ["json"], examples: ["help", "help figma-children", "help FIGMA_INSPECT_NODES"] },
   { name: "sessions", summary: "List connected Figma plugin sessions", usage: "sessions [options]", options: connection, examples: ["sessions"] },
+  ...workflowCommands,
   { name: "plugin-check", summary: "Compare live plugin build numbers with local code.js", usage: "plugin-check [--all | --file-key <key> | --session-id <id>] [options]", options: ["all", ...target, ...connection], examples: ["plugin-check --all"], notes: ["Read-only. Inspect result.status (ready or outdated) and sessions[].matches."] },
   { name: "plugin-wait", summary: "Wait for a plugin to reconnect on the local build", usage: "plugin-wait [--file-key <key>] [options]", options: ["file-key", ...connection], examples: ["plugin-wait --file-key <key> --timeout 30"], notes: ["Read-only. Prefer a file key because session IDs change on reload. Run after building before requesting a second reload."] },
   { name: "plugin-reload", summary: "Reload the local Figma development plugin and verify replacement sessions", usage: "plugin-reload [--all | --file-key <key> | --session-id <id>] [options]", options: ["all", ...target, ...connection], examples: ["plugin-reload", "plugin-reload --all --timeout 30"], notes: [
@@ -112,10 +115,13 @@ export function describeEntry(name: string): Record<string, unknown> {
   if (command) {
     const optionNames = [...command.options, "help", "json"].filter((value, index, all) => all.indexOf(value) === index);
     const operation = command.options.includes("node") ? undefined : operations.find((entry) => entry.name === command.operation);
+    const optionSchema = (flag: string) => flag === "depth" && command.name !== "figma-inspect"
+      ? { type: "integer", minimum: 0, description: "Maximum child levels. Defaults to the full subtree." }
+      : flag === "timeout" && workflowCommands.includes(command) ? { ...flags.timeout, default: 120 } : flags[flag];
     return {
       schemaVersion, version: SERVER_VERSION, kind: "command", ...command,
       usage: `figma-relay ${command.usage}`,
-      optionsSchema: { type: "object", properties: Object.fromEntries(optionNames.map((flag) => [flag, flags[flag]])), required: command.required ?? [], additionalProperties: false },
+      optionsSchema: { type: "object", properties: Object.fromEntries(optionNames.map((flag) => [flag, optionSchema(flag)])), required: command.required ?? [], additionalProperties: false },
       ...(operation ? { payloadSchema: operation.payloadSchema, payloadExamples: operation.examples, notes: [...(command.notes ?? []), ...(operation.notes ?? [])] } : {}),
       examples: command.examples.map((example) => `figma-relay ${example}`),
     };

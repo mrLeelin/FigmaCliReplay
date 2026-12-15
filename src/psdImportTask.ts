@@ -478,7 +478,7 @@ function resolvePsdLayerRenderer(): PsdLayerRenderer {
   return available ? "photoshop" : "psd-tools";
 }
 
-function isPhotoshopComRegistered(): boolean {
+export function isPhotoshopComRegistered(): boolean {
   if (process.platform !== "win32") return false;
   const result = spawnSync("reg", ["query", "HKCR\\Photoshop.Application\\CLSID"], { windowsHide: true });
   return result.status === 0;
@@ -756,7 +756,7 @@ function formatTaskLog(task: PsdImportTask, message: string): string {
   return `[${percent}%] ${message}`;
 }
 
-function resolvePythonCommand(): { command: string; args: string[] } | null {
+export function resolvePythonCommand(): { command: string; args: string[] } | null {
   const env = process.env.FIGMA_RELAY_PYTHON;
   const projectPython = path.join(PLUGIN_ROOT, ".venv", process.platform === "win32" ? "Scripts" : "bin",
     process.platform === "win32" ? "python.exe" : "python");
