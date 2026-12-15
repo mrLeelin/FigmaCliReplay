@@ -258,6 +258,23 @@ test("generic figma-command routes an explicit job type and payload through WebS
   assert.equal(figma.commands[0].resultTransport, "websocket");
 });
 
+test("node shortcuts route by Figma link, reject conflicting targets and keep URL parameters out of jobs", async t => {
+  const h = await harness(t);
+  const figma = await plugin(t, h, "linked-file");
+  const link = "https://www.figma.com/design/file-test/Example?node-id=804-213&t=unused";
+  const inspected = await runCli(h, ["figma-inspect", "--node", link, "--depth", "0"]);
+  assert.equal(inspected.code, 0, inspected.stderr);
+  assert.deepEqual(figma.commands[0].job, { type: "FIGMA_INSPECT_NODES", nodeIds: ["804:213"], depth: 0, includeText: true });
+  const exported = await runCli(h, ["figma-screenshot", "--node", "804:213", "--session-id", "linked-file"]);
+  assert.equal(exported.code, 0, exported.stderr);
+  assert.deepEqual(figma.commands[1].job, { type: "FIGMA_EXPORT_NODE_SCREENSHOT", target: { nodeId: "804:213" } });
+  const conflict = await runCli(h, ["figma-inspect", "--node", link, "--file-key", "elsewhere"]);
+  assert.equal(conflict.code, 2);
+  const missing = await runCli(h, ["figma-screenshot", "--node", link.replace("file-test", "other-file")]);
+  assert.equal(missing.json.error.code, "TARGET_OFFLINE");
+  assert.equal(figma.commands.length, 2);
+});
+
 test("Figma read aliases map to WebSocket job types", async (t) => {
   const h = await harness(t);
   const figma = await plugin(t, h, "alias-target");

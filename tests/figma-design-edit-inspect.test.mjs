@@ -48,6 +48,23 @@ test("a frame reports fills, radius, and rounded geometry", () => {
   assert.deepEqual(info.autoLayout, { layoutMode: "NONE" });
 });
 
+test("inspect reports live shadow and blur properties without exposing bindings", () => {
+  const effects = [
+    { type: "INNER_SHADOW", color: { r: 0, g: 0, b: 0, a: 0.49000001 }, offset: { x: -1e-10, y: 6 },
+      radius: 3, blendMode: "NORMAL", boundVariables: { radius: {} } },
+    { type: "DROP_SHADOW", color: { r: 1, g: 0, b: 0, a: 1 }, offset: { x: -1, y: 2 },
+      radius: 5, spread: 2, visible: false, blendMode: "MULTIPLY" },
+    { type: "LAYER_BLUR", radius: 4 },
+  ];
+  const node = frame("1:2", { type: "TEXT", effects });
+  assert.deepEqual(designEditDescribeNode(node, { mixed: MIXED }).effects, [
+    { type: "INNER_SHADOW", color: "#000000", opacity: 0.49, offset: { x: 0, y: 6 }, radius: 3, spread: 0, visible: true, blendMode: "NORMAL" },
+    { type: "DROP_SHADOW", color: "#FF0000", opacity: 1, offset: { x: -1, y: 2 }, radius: 5, spread: 2, visible: false, blendMode: "MULTIPLY" },
+    { type: "LAYER_BLUR", visible: true, radius: 4 },
+  ]);
+  assert.deepEqual(designEditDescribeNode(frame("1:3", { effects: [] })).effects, []);
+});
+
 test("non-solid paints report only their type", () => {
   const info = designEditDescribeNode(frame("1:2", { fills: [{ type: "IMAGE", imageHash: "abc", visible: true }] }), { mixed: MIXED });
   assert.deepEqual(info.fills, [{ type: "IMAGE", visible: true }]);

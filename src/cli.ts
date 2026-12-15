@@ -6,12 +6,31 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { WebSocket } from "ws";
 
-import { DEFAULT_HOST, DEFAULT_PORT, LOCAL_DIR, SERVER_VERSION } from "./config.js";
+import { DEFAULT_HOST, DEFAULT_PORT, LOCAL_DIR, PLUGIN_ROOT, SERVER_VERSION } from "./config.js";
+import { runPluginCommand } from "./cliPlugin.js";
 import { getLoggingRuntime } from "./logging/loggingRuntime.js";
 import type { OperationScope } from "./logging/operationScope.js";
 import { RELAY_CLI_PATH, RELAY_PROTOCOL_VERSION, RelayProtocolError } from "./relayProtocol.js";
 import { isRecord } from "./utils.js";
-import { describeEntry, executionCommandNames, listEntries, renderCatalog, renderDescription, renderHelp } from "./cliDiscovery.js";
+import { commandDefinitions, describeEntry, executionCommandNames, listEntries, renderCatalog, renderDescription, renderHelp } from "./cliDiscovery.js";
+
+function parseNodeTarget(value?: string, fileKey?: string) {
+  if (!value) throw new RelayProtocolError("USAGE", "--node requires a node ID or Figma design URL.");
+  let nodeId = value;
+  if (value.startsWith("https://")) {
+    const url = new URL(value);
+    const key = /^\/(?:design|file)\/([A-Za-z0-9_-]+)(?:\/|$)/.exec(url.pathname)?.[1];
+    if (!key || !["www.figma.com", "figma.com"].includes(url.host) || url.username || url.password || url.searchParams.getAll("node-id").length !== 1) {
+      throw new RelayProtocolError("USAGE", "Expected a Figma design URL with one node-id.");
+    }
+    if (fileKey && key !== fileKey) throw new RelayProtocolError("USAGE", "--file-key conflicts with the Figma URL.");
+    fileKey = key;
+    nodeId = url.searchParams.get("node-id")!;
+  }
+  nodeId = nodeId.replace(/(\d+)-(\d+)/g, "$1:$2");
+  if (!/^I?-?\d+:\d+(;-?\d+:\d+)*$/.test(nodeId)) throw new RelayProtocolError("USAGE", "Invalid Figma node ID.");
+  return { nodeId, fileKey };
+}
 
 async function main(): Promise<void> {
   const logging = getLoggingRuntime();
@@ -24,6 +43,7 @@ async function main(): Promise<void> {
       options: {
         help: { type: "boolean" }, url: { type: "string" }, timeout: { type: "string" },
         "session-id": { type: "string" }, "file-key": { type: "string" },
+        all: { type: "boolean" }, node: { type: "string" }, depth: { type: "string" },
         detach: { type: "boolean" }, "task-id": { type: "string" },
         "request-id": { type: "string" },
         "job-type": { type: "string" }, payload: { type: "string" },
@@ -57,6 +77,26 @@ async function main(): Promise<void> {
       throw new RelayProtocolError("USAGE", "Expected a supported Relay CLI command. Use --help for options.");
     }
     if (values.kind !== undefined || values.search !== undefined) throw new RelayProtocolError("USAGE", "--kind and --search are discovery options; use commands.");
+    const pluginCommand = command.startsWith("plugin-");
+    const nodeCommand = command === "figma-inspect" || command === "figma-screenshot";
+    if ((pluginCommand || nodeCommand) && [values["session-id"], values["file-key"]].some(id => id !== undefined && !id.trim())) {
+      throw new RelayProtocolError("USAGE", "Target IDs cannot be empty.");
+    }
+    const definition = commandDefinitions.find(entry => entry.name === command)!;
+    for (const flag of Object.keys(values)) {
+      if ((pluginCommand || nodeCommand || ["all", "node", "depth"].includes(flag)) && flag !== "json" && !definition.options.includes(flag)) {
+        throw new RelayProtocolError("USAGE", command + " does not support --" + flag);
+      }
+    }
+    if (nodeCommand) {
+      const target = parseNodeTarget(values.node, values["file-key"]);
+      values["file-key"] = target.fileKey;
+      if (values.depth !== undefined && !/^[0-3]$/.test(values.depth)) throw new RelayProtocolError("USAGE", "--depth must be 0 to 3.");
+      values["job-type"] = definition.operation;
+      values.payload = JSON.stringify(command === "figma-inspect" ? { nodeIds: [target.nodeId], depth: Number(values.depth ?? 1) }
+        : { target: { nodeId: target.nodeId } });
+      positionals[0] = "figma-command";
+    }
     if ((positionals[0].startsWith("task-") || positionals[0].startsWith("psd-")) && !values["task-id"]) throw new RelayProtocolError("USAGE", "--task-id is required.");
     if (positionals[0].startsWith("psd-")) {
       if (values.payload || values["payload-file"] || values["job-type"]) throw new RelayProtocolError("USAGE", "PSD status commands use --task-id, not a job payload.");
@@ -97,6 +137,25 @@ async function main(): Promise<void> {
     }
     const tokenPath = process.env.FIGMA_RELAY_TOKEN_FILE ?? path.join(LOCAL_DIR, "admin-token.txt");
     const token = process.env.FIGMA_RELAY_TOKEN || (fs.existsSync(tokenPath) ? fs.readFileSync(tokenPath, "utf8").trim() : "");
+    if (pluginCommand) {
+      const result = await runPluginCommand({ command, root: PLUGIN_ROOT, timeout, all: values.all,
+        sessionId: values["session-id"], fileKey: values["file-key"] }, async (action, payload, deadline) => {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new RelayProtocolError("TIMEOUT", "Plugin command deadline reached.");
+        const seconds = Math.max(0.1, Math.min(timeout, remaining / 1000));
+        const request = { type: "relay.request", operationId: operation.operationId, requestId: randomUUID(),
+          action, payload: { ...payload, timeout: seconds } };
+        const response = await callRelay(url.toString(), token, request, seconds, operation, remaining);
+        if (response.ok !== true || !isRecord(response.result)) {
+          const error = isRecord(response.error) ? response.error : {};
+          throw new RelayProtocolError(String(error.code || "QUERY_FAILED"), String(error.message || "Invalid plugin response."));
+        }
+        return response.result;
+      });
+      logger.writeProtocolOutput({ ok: true, operationId: operation.operationId, result });
+      operation.succeed("Plugin command completed", { command, status: result.status });
+      return;
+    }
     if (positionals[0] === "serve") {
       // 长驻模式：一个进程 + 一条连接处理多轮请求，消除每命令一次进程启动与握手。
       operation.step("serve", "Serve requests from stdin over one Relay connection", { url: url.toString() });
@@ -295,12 +354,13 @@ function sendServeRequest(
 
 function callRelay(
   url: string, token: string, request: { requestId: string; operationId: string }, timeout: number, operation: OperationScope,
+  timeoutMs = timeout * 1000 + 5_000,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url, { headers: token ? { Authorization: `Bearer ${token}` } : {}, handshakeTimeout: 5_000 });
     let settled = false;
     let ready = false;
-    const timer = setTimeout(() => finish(new RelayProtocolError("TIMEOUT", "Relay response timed out.")), timeout * 1000 + 5_000);
+    const timer = setTimeout(() => finish(new RelayProtocolError("TIMEOUT", "Relay response timed out.")), timeoutMs);
     function finish(error?: Error, result?: Record<string, unknown>): void {
       if (settled) return;
       settled = true;

@@ -1,4 +1,4 @@
-// Figma Relay build #402
+// Figma Relay build #403
 function createImageHealth(status, reason, details = {}) {
   return Object.assign({ status, reason }, details);
 }
@@ -174,15 +174,15 @@ const pluginLogger = new PluginLogger({
     figma.ui.postMessage({ type: "LOG_EVENT", event: event });
   }
 });
-// Figma Relay build #402
+// Figma Relay build #403
 figma.showUI(__html__, {
   width: 1120,
   height: 800,
   themeColors: true
 });
-// DIAG: 插件启动标记 (402 由 build.py 替换)
-figma.notify("Figma Relay 插件已加载 (build 402)", { timeout: 1000 });
-pluginLogger.info("插件初始化完成", { build: "402" });
+// DIAG: 插件启动标记 (403 由 build.py 替换)
+figma.notify("Figma Relay 插件已加载 (build 403)", { timeout: 1000 });
+pluginLogger.info("插件初始化完成", { build: "403" });
 
 const McpMetadataNamespace = "psd_layer_to_figma_bridge";
 const PrefabToFigmaNamespace = "prefab_to_figma";
@@ -446,7 +446,7 @@ await handleFigmaHierarchyCleanupAnalyze(message);
       requestId: message.requestId,
       result: {
         status: "completed",
-        build: "402",
+        build: "403",
         fileKey: figma.fileKey || "",
         pageName: figma.currentPage && figma.currentPage.name ? figma.currentPage.name : ""
       }
@@ -17270,6 +17270,19 @@ function designEditSummarizePaints(paints, mixed) {
   });
 }
 
+function designEditDescribeEffect(effect) {
+  const result = { type: effect.type, visible: effect.visible !== false };
+  if (typeof effect.radius === "number") result.radius = designEditRound(effect.radius, 3);
+  if (effect.type === "INNER_SHADOW" || effect.type === "DROP_SHADOW") {
+    result.color = designEditRgbToHex(effect.color);
+    result.opacity = designEditRound(effect.color.a, 4);
+    result.offset = { x: designEditRound(effect.offset.x, 3) || 0, y: designEditRound(effect.offset.y, 3) || 0 };
+    result.spread = designEditRound(effect.spread ?? 0, 3);
+    result.blendMode = effect.blendMode;
+  }
+  return result;
+}
+
 function designEditRound(value, digits = 2) {
   const number = Number(value);
   if (!Number.isFinite(number)) return undefined;
@@ -17383,6 +17396,7 @@ function designEditDescribeNode(node, options) {
   };
   if ("fills" in node) info.fills = designEditSummarizePaints(node.fills, mixed);
   if ("strokes" in node) info.strokes = designEditSummarizePaints(node.strokes, mixed);
+  if (Array.isArray(node.effects)) info.effects = node.effects.map(designEditDescribeEffect);
   const strokeWeight = designEditScalar(node, "strokeWeight", mixed);
   if (strokeWeight !== undefined) info.strokeWeight = strokeWeight;
   if (node.type === "TEXT" && "strokeJoin" in node) info.strokeJoin = designEditScalar(node, "strokeJoin", mixed);

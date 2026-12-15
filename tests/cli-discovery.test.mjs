@@ -60,6 +60,7 @@ test("offline command discovery lists executable commands and uniquely named ope
   assert.equal(directory.version, SERVER_VERSION);
   for (const name of [
     "sessions", "selection", "figma-status", "figma-children", "figma-components", "figma-pages",
+    "plugin-reload", "plugin-check", "plugin-wait", "figma-inspect", "figma-screenshot",
     "figma-command", "control", "task-status", "task-wait", "task-cancel", "psd-status",
     "psd-wait", "psd-cancel", "serve", "commands", "describe",
   ]) {
@@ -72,6 +73,20 @@ test("offline command discovery lists executable commands and uniquely named ope
   const names = [...directory.commands, ...directory.operations].map((entry) => entry.name);
   assert.equal(new Set(names).size, names.length, "names must be unambiguous to describe");
   assert.ok(directory.operations.every((entry) => entry.summary && ["figma", "control"].includes(entry.kind)));
+});
+
+test("plugin reload and node shortcuts document scope and reject unsupported flags offline", async () => {
+  const reload = await jsonOffline(["describe", "plugin-reload"]);
+  assert.equal(reload.optionsSchema.properties.all.type, "boolean");
+  assert.match(reload.notes.join(" "), /shared|All instances/);
+  const inspect = await jsonOffline(["describe", "figma-inspect"]);
+  assert.deepEqual(inspect.optionsSchema.required, ["node"]);
+  assert.equal(inspect.optionsSchema.properties.depth.maximum, 3);
+  for (const args of [["plugin-reload", "--all", "--file-key", "f"], ["plugin-reload", "--session-id", ""],
+    ["plugin-reload", "--detach"], ["plugin-wait", "--session-id", "old"], ["sessions", "--all"],
+    ["figma-inspect", "--node", "12:34", "--depth", "4"], ["figma-screenshot", "--node", "https://example.com/design/abc/d?node-id=1-2"]]) {
+    assert.equal((await runOffline(args)).code, 2, args.join(" "));
+  }
 });
 
 test("discovery filters return only the requested operation family and matching text", async () => {
@@ -94,7 +109,8 @@ test("the Figma catalog covers dispatchable jobs while excluding UI-only message
   const uiOnly = new Set([
     "CREATE_NINE_SLICE_FROM_SELECTION", "DELETE_CLEANUP_RECOVERY_BACKUP", "EXPORT_IMAGES_TO_UNITY",
     "EXPORT_HTML_COLLECT", "EXPORT_PSD_COLLECT", "EXPORT_SELECTED_TEXT_STYLE_TO_UNITY", "GET_CLEANUP_PROVIDER_PREFERENCE",
-    "MERGE_IMAGE_LAYERS", "QUERY_AI_PROMPT_SELECTION", "QUERY_CLEANUP_RECOVERY_BACKUPS", "QUERY_FIGMA_FILE_KEY",
+    // The cleanup link picker posts fileKey/nodeId at message level and consumes the result in ui.html.
+    "MERGE_IMAGE_LAYERS", "QUERY_AI_PROMPT_SELECTION", "QUERY_CLEANUP_LIBRARY_PAGE", "QUERY_CLEANUP_RECOVERY_BACKUPS", "QUERY_FIGMA_FILE_KEY",
     "RESIZE_PLUGIN_UI", "RESTORE_CLEANUP_RECOVERY_BACKUP", "SET_CLEANUP_PROVIDER_PREFERENCE",
     "SET_PLUGIN_UI_MINIMIZED", "SUGGEST_NINE_SLICE_FROM_SELECTION",
   ]);

@@ -30,6 +30,9 @@ const target = ["session-id", "file-key"];
 const submission = ["request-id", "detach"];
 const payload = ["payload", "payload-file", "assets-file"];
 const flags: Record<string, JsonSchema> = {
+  all: { type: "boolean", description: "Include all connected files. Mutually exclusive with --file-key and --session-id." },
+  node: { type: "string", description: "Figma node ID (12:34 or 12-34) or an https://www.figma.com/design/... URL with node-id. A URL also selects its file." },
+  depth: { type: "integer", minimum: 0, maximum: 3, default: 1, description: "Child levels to include in node inspection." },
   url: { type: "string", default: `ws://${DEFAULT_HOST}:${DEFAULT_PORT}${RELAY_CLI_PATH}`, description: "Local Relay WebSocket URL; does not start or stop the service." },
   timeout: { type: "number", default: 15, minimum: 0.1, maximum: 120, description: "Wait timeout in seconds. A timeout does not cancel the submitted task." },
   "session-id": { type: "string", description: "Target plugin session ID from sessions. Required to disambiguate multiple matching sessions." },
@@ -52,6 +55,15 @@ export const commandDefinitions: CommandDefinition[] = [
   { name: "describe", summary: "Describe one command or operation, including its JSON input contract", usage: "describe <name> [--json]", options: ["json"], examples: ["describe FIGMA_INSPECT_NODES", "describe unity.projects.list --json", "describe selection --json"] },
   { name: "help", summary: "Show general or command-specific help offline", usage: "help [command-or-operation] [--json]", options: ["json"], examples: ["help", "help figma-children", "help FIGMA_INSPECT_NODES"] },
   { name: "sessions", summary: "List connected Figma plugin sessions", usage: "sessions [options]", options: connection, examples: ["sessions"] },
+  { name: "plugin-check", summary: "Compare live plugin build numbers with local code.js", usage: "plugin-check [--all | --file-key <key> | --session-id <id>] [options]", options: ["all", ...target, ...connection], examples: ["plugin-check --all"], notes: ["Read-only. Inspect result.status (ready or outdated) and sessions[].matches."] },
+  { name: "plugin-wait", summary: "Wait for a plugin to reconnect on the local build", usage: "plugin-wait [--file-key <key>] [options]", options: ["file-key", ...connection], examples: ["plugin-wait --file-key <key> --timeout 30"], notes: ["Read-only. Prefer a file key because session IDs change on reload. Run after building before requesting a second reload."] },
+  { name: "plugin-reload", summary: "Reload the local Figma development plugin and verify replacement sessions", usage: "plugin-reload [--all | --file-key <key> | --session-id <id>] [options]", options: ["all", ...target, ...connection], examples: ["plugin-reload", "plugin-reload --all --timeout 30"], notes: [
+    "Updates the local code.js timestamp once. Requires a running development plugin with automatic reload enabled. Does not build, send keystrokes or start Relay.",
+    "All instances watching this bundle can restart. Multiple online sessions require --all. Busy Relay or duplicate file identities block reload.",
+    "Success requires new session IDs and the expected build for every original file. After a timeout run sessions and plugin-check --all before retrying.",
+  ] },
+  { name: "figma-inspect", summary: "Inspect node properties, shadow effects and children by ID or Figma link", usage: "figma-inspect --node <id-or-url> [--depth 0..3] [options]", options: ["node", "depth", ...target, ...connection], required: ["node"], operation: "FIGMA_INSPECT_NODES", examples: ["figma-inspect --node 12:34 --session-id <sessionId>", "figma-inspect --node https://www.figma.com/design/FILE/Example?node-id=12-34 --depth 0"], notes: ["Read-only. For multiple nodes or to omit text content, use FIGMA_INSPECT_NODES."] },
+  { name: "figma-screenshot", summary: "Export a PNG screenshot by node ID or Figma link", usage: "figma-screenshot --node <id-or-url> [options]", options: ["node", ...target, ...connection], required: ["node"], operation: "FIGMA_EXPORT_NODE_SCREENSHOT", examples: ["figma-screenshot --node 12:34 --session-id <sessionId>"], notes: ["May activate the target page. Read result.screenshot.path for the local PNG."] },
   { name: "selection", summary: "Read selected nodes from the target Figma session", usage: "selection [options]", options: [...target, ...connection, ...submission], operation: "QUERY_SELECTION", examples: ["selection", "selection --session-id <sessionId>"] },
   { name: "figma-status", summary: "Query Figma plugin status", usage: "figma-status [options]", options: [...target, ...connection, ...submission, ...payload], operation: "QUERY_PLUGIN_STATUS", examples: ["figma-status"] },
   { name: "figma-children", summary: "Query children of a node", usage: "figma-children --payload-file request.json [options]", options: [...target, ...connection, ...submission, ...payload], operation: "QUERY_NODE_CHILDREN", examples: ["figma-children --payload-file request.json"] },
@@ -99,7 +111,7 @@ export function describeEntry(name: string): Record<string, unknown> {
   const command = commandDefinitions.find((entry) => entry.name === name);
   if (command) {
     const optionNames = [...command.options, "help", "json"].filter((value, index, all) => all.indexOf(value) === index);
-    const operation = operations.find((entry) => entry.name === command.operation);
+    const operation = command.options.includes("node") ? undefined : operations.find((entry) => entry.name === command.operation);
     return {
       schemaVersion, version: SERVER_VERSION, kind: "command", ...command,
       usage: `figma-relay ${command.usage}`,

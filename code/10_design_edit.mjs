@@ -42,6 +42,19 @@ export function designEditSummarizePaints(paints, mixed) {
   });
 }
 
+function designEditDescribeEffect(effect) {
+  const result = { type: effect.type, visible: effect.visible !== false };
+  if (typeof effect.radius === "number") result.radius = designEditRound(effect.radius, 3);
+  if (effect.type === "INNER_SHADOW" || effect.type === "DROP_SHADOW") {
+    result.color = designEditRgbToHex(effect.color);
+    result.opacity = designEditRound(effect.color.a, 4);
+    result.offset = { x: designEditRound(effect.offset.x, 3) || 0, y: designEditRound(effect.offset.y, 3) || 0 };
+    result.spread = designEditRound(effect.spread ?? 0, 3);
+    result.blendMode = effect.blendMode;
+  }
+  return result;
+}
+
 function designEditRound(value, digits = 2) {
   const number = Number(value);
   if (!Number.isFinite(number)) return undefined;
@@ -155,6 +168,7 @@ export function designEditDescribeNode(node, options) {
   };
   if ("fills" in node) info.fills = designEditSummarizePaints(node.fills, mixed);
   if ("strokes" in node) info.strokes = designEditSummarizePaints(node.strokes, mixed);
+  if (Array.isArray(node.effects)) info.effects = node.effects.map(designEditDescribeEffect);
   const strokeWeight = designEditScalar(node, "strokeWeight", mixed);
   if (strokeWeight !== undefined) info.strokeWeight = strokeWeight;
   if (node.type === "TEXT" && "strokeJoin" in node) info.strokeJoin = designEditScalar(node, "strokeJoin", mixed);
