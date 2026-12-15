@@ -584,6 +584,11 @@ await handleFigmaHierarchyCleanupAnalyze(message);
     return;
   }
 
+  if (message.type === "QUERY_CLEANUP_LIBRARY_PAGE") {
+    await handleQueryCleanupLibraryPage(message);
+    return;
+  }
+
   if (message.type === "QUERY_FIGMA_FILE_KEY") {
     await handleQueryFigmaFileKey(message);
     return;
@@ -707,6 +712,28 @@ async function handleQueryCleanupSnapshot(message) {
 }
 
 /** 读取当前选区摘要，用于 UI 生成可复制的 AI 提示词，并提供根节点校验所需的父级信息。 */
+async function handleQueryCleanupLibraryPage(message) {
+  let result;
+  try {
+    if (message.fileKey !== figma.fileKey) {
+      throw new Error("链接属于其他 Figma 文件，无法在当前文件中查找对应页面。");
+    }
+    const node = await figma.getNodeByIdAsync(message.nodeId).catch(() => null);
+    const page = findContainingPage(node);
+    if (!page) throw new Error("找不到链接对应的 Figma 页面，请检查链接或确认节点仍存在。");
+    result = {
+      status: "completed",
+      fileKey: figma.fileKey,
+      docName: figma.root.name,
+      pageId: page.id,
+      pageName: page.name
+    };
+  } catch (error) {
+    result = { status: "error", error: error instanceof Error ? error.message : String(error) };
+  }
+  figma.ui.postMessage({ type: "QUERY_CLEANUP_LIBRARY_PAGE_RESULT", requestId: message.requestId, result });
+}
+
 async function handleQueryAiPromptSelection(message) {
   // DIAG: 确认函数被调用
   pluginLogger.debug("开始读取 AI 提示词选区", { requestId: message.requestId || "" });
