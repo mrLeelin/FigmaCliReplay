@@ -40,7 +40,95 @@ AI 调用顺序：先用 `commands` 按功能查找名字，再用 `describe <na
 
 设计编辑操作的 schema 由实际 Zod 输入校验生成；跨字段规则和运行条件以运行时校验为准，schema 中的 `x-runtimeValidation` 表示额外校验。旧操作的复杂嵌套参数会在 `notes` / schema 的说明中标明边界和实现来源。目录表示当前安装版本提供的契约，不代表某个 Figma 插件或 Unity Editor 当前在线；先通过 `sessions` 或实际状态查询核对连接。
 
-例如在 PowerShell 中读取节点属性：
+### 检查或重载开发插件
+
+构建后先用 `plugin-wait` 按文件等待自动重载。它会比较本机 `code.js`、`.build_version` 和在线插件报告的构建号。只想看当前版本时用 `plugin-check`，输出的 `result.status` 为 `ready` 或 `outdated`。检查命令成功执行时退出码为 0，即使版本不一致也要看 `sessions[].matches`。
+
+```powershell
+figma-relay sessions
+figma-relay plugin-check --all
+figma-relay plugin-wait --file-key <fileKey> --timeout 30
+```
+
+需要主动重载时，单会话运行 `figma-relay plugin-reload`。多个会话共用开发插件文件时，运行 `figma-relay plugin-reload --all --timeout 30` 会让所有监听该文件的实例重新加载。先核对所有会话，确保没有正在进行的操作或尚未保存的插件输入。指定文件或会话无法隔离这次文件变更。Relay 忙、文件身份不明确或 CLI 与 Relay 目录不一致时，命令会拒绝触发。
+
+命令只更新一次本机 `code.js` 的修改时间，依赖 Figma 开发插件的文件监听，无需聚焦窗口或模拟按键。它不会编译代码、打开已关闭的插件或启动 Relay。每个原文件都必须出现新的会话 ID 并通过构建号核对，才会返回 `reloaded`。后续操作使用返回的 `sessionId`。超时后先用 `sessions` 和 `plugin-check --all` 核对，确认开发插件开启了自动重载，避免重复触发。
+
+### 常用工作流命令
+
+这些命令通过项目 CLI 使用当前在线的插件。用 `figma-relay sessions` 确认目标，把示例里的 `$s` 换成会话 ID。`--node` 支持节点 ID、带连字符的 ID 或带 `node-id` 的 Figma 设计链接。链接只在本地解析，文件 key 和指定会话必须对应。一次命令内的后续操作始终使用同一会话。连接中断时不会转向其他文件。
+
+| 命令 | 用途与示例参数 |
+|---|---|
+| `figma-search` | `--node 12:34 --name AUTO --type TEXT --text AUTO --layer-id 2`，按名称、类型、文字内容和 PSD 图层 ID 组合过滤 |
+| `figma-tree` | `--node 12:34 --depth 8`，按深度优先顺序返回节点、父 ID、层级和同级序号 |
+| `figma-fonts` | `--node 12:34 --family GROBOLD`，检查实际使用、缺失、替换和可用字体。`--family` 仅筛选可用字体列表，替换判断依赖 PSD 原始字体记录 |
+| `figma-effects` | `--node 12:34` 查看阴影和模糊。用 `--payload-file` 预演增删改 |
+| `figma-diff` | `--node 12:34 --other 12:35`，在同一文件中按同级序号路径比对属性、层级和截图 |
+| `figma-compare` | `--node 12:34 --psd panel.psd`，比较 PSD 存储的合成图和节点实际渲染。缺少合成图时可传 Photoshop 导出的 PNG |
+| `figma-export` | `--nodes '12:34,12:35' --format 'PNG,JPG,SVG,PDF' --out exports`，每个节点逐个导出。单文件上限 32 MiB，`--scale` 仅影响位图 |
+| `figma-nine-slice` | `--node 12:34`，推断九宫或三切边框。可传 `{"border":{"left":8,"top":8,"right":8,"bottom":8}}`，应用后会包装或就地更新源节点 |
+| `figma-merge-images` | `--nodes '12:34,12:35'`，检查叠放顺序。应用后在原图旁生成新图，保留源图层 |
+| `figma-export-psd` | `--node 12:34 --scale 1 --out exports`，沿用面板的分层渲染、分块上传和 PSD 组装，输出 PSD 及索引。Figma 文字按渲染图层导出 |
+| `figma-export-html` | `--nodes '12:34,12:35' --out exports`，导出含内嵌图片的分层 HTML，沿用 HTML 动效模板 |
+| `figma-export-unity-text` | `--node 12:34 --out exports`，只导出 TextMeshPro 样式 JSON。指定 `--project-id` 和 `--apply` 会写入对应 Unity Editor 的当前选中文本 |
+| `figma-backups` | `--action list` 列出当前页的层级整理恢复备份。`--action restore --backup-id 12:30 --node 12:34` 恢复指定根。`--action delete --backup-id 12:30` 删除指定备份 |
+| `psd-import` | `--psd panel.psd --request-id panel-001`，直接创建新根。可传 `--node` 指定父 Frame 或主组件，默认使用当前页 |
+| `psd-preview` | `--psd panel.psd --node 12:34`，对已导入的 Frame 或主组件预览增量变更，不应用变更 |
+| `psd-verify` | `--node 12:34 --psd panel.psd`，按 PSD 图层 ID 检查缺层、重复层、可见性、文字内容、字体、描边、内外阴影和位置 |
+| `figma-batch` | `--payload-file edits.json --dry-run`，使用 `FIGMA_APPLY_EDITS` 的白名单、整批预检和失败回滚。支持 `--assets-file`，不能把任意 CLI 命令拼成事务 |
+| `figma-doctor` | 只读检查本机 Relay、插件构建号、Python 依赖、Photoshop COM 注册和 Unity 连接。可指定 `--project-id`。不会启动应用，检查结果见 `status`、`problems` 和各服务详情 |
+| `figma-watch` | `--node 12:34 --interval 2 --count 10 --on-change inspect`，按快照轮询。变化后可用 `export --format PNG` 导出，或用 `verify --psd panel.psd` 校验 |
+
+多节点导出、合并、备份、九宫格和 Unity 样式采集请在目标页面运行。搜索、树和字体检查省略 `--node` 时读取当前页。树默认遍历所有层级，搜索默认返回 100 条，单次命令最多 50000 条。`nextOffset` 非空时用 `--offset` 继续。监听默认采样 10 次，首份作为基准，只报告采样时可读属性的变化，轮询间已经恢复的改动不会出现。
+
+#### 先预演，再写入
+
+效果、九宫格、合并、备份恢复和删除、批量编辑均需 `--apply` 才会写入。恢复操作会替换目标根并消耗备份。`psd-import` 本身是创建操作，`--detach` 只改变等待方式。每次写入前核对文件和节点，使用新的稳定请求 ID。效果下标从 0 开始，`update` 只传要改的字段，`remove` 只需 `action` 和 `index`。
+
+```powershell
+$s = '替换成实际会话ID'
+$node = '12:34'
+figma-relay figma-effects --session-id $s --node $node
+$edit = @{ action='add'; effect=@{type='INNER_SHADOW'; color='#000000'; opacity=0.49; offset=@{x=0;y=6}; radius=3} }
+$edit | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 effect.json
+figma-relay figma-effects --session-id $s --node $node --payload-file effect.json
+# 核对预演结果后再运行写入命令
+figma-relay figma-effects --session-id $s --node $node --payload-file effect.json --apply --request-id shadow-001
+```
+
+`figma-batch` 的请求文件示例使用 `{"edits":[{"op":"rename","nodeId":"12:34","name":"Title"}]}`。通过 `figma-relay describe FIGMA_APPLY_EDITS --json` 查看全部编辑类型。批次预演通过后再传 `--apply`。请求文件中的 `dryRun:true` 与 `--apply` 不能同时使用。
+
+#### 导入与验收
+
+```powershell
+$task = (figma-relay psd-import --psd '.\panel.psd' --request-id panel-001 --session-id $s | ConvertFrom-Json).result.task
+if ($task.status -eq 'completed') {
+  $root = $task.summary.rootNodeId
+  figma-relay psd-verify --node $root --manifest $task.manifestSummaryPath --session-id $s
+  figma-relay figma-compare --node $root --psd '.\panel.psd' --session-id $s
+  figma-relay psd-preview --node $root --psd '.\panel.psd' --session-id $s
+}
+```
+
+`psd-verify` 优先使用最终渲染清单，特别是存在蒙版、组效果或合并渲染时。直接传 `--psd` 会重新读取源图层。校验按可见源图层匹配，文本默认比较字形中心，允许 3 px 偏差，普通图层位置和尺寸允许 1 px 偏差，可通过 `--tolerance` 修改。报告中 `passed`、`issueCount`、`issues` 表示检查结果，命令退出码 0 表示成功生成报告。原始图层 ID 缺失时会报告无法核对。
+
+像素对比在黑白背景上分别合成，按较大尺寸左上对齐，无缩放。对照图从左到右是基准、实际、差异。字体抗锯齿会造成非零差异，需结合结构检查判断。每次输出独立子目录，默认在 `.tmp/cli-exports`，`--out` 可指定父目录。PSD 默认由 Relay 在自己的导出目录生成，传入 `--out` 时会额外复制 PSD 和索引。
+
+PSD 上传上限 1 GiB，超过 4 MiB 时逐块发送。新命令单步超时默认 120 秒。导入或预览超时使用 `psd-status` 或 `psd-wait` 查询原任务。Figma 写入超时使用 `task-status --task-id <请求ID>`，Unity 同步结果不明时用原项目和请求 ID 调用 `unity.command-status`。不要自动重复提交。
+
+### 按节点链接检查和导出
+
+单节点检查和截图可以直接使用 Figma 设计链接或节点 ID，无需准备 JSON 文件。链接只用于在本地提取文件 key 和节点 ID。多会话时可同时传入 `--session-id`，目标必须与链接匹配。
+
+```powershell
+figma-relay figma-inspect --node 'https://www.figma.com/design/FILE/Example?node-id=12-34' --depth 0
+figma-relay figma-screenshot --node 12:34 --session-id <sessionId>
+```
+
+`figma-inspect` 默认展开一层子节点，深度范围为 0 到 3。返回的 `effects` 按顺序列出效果，内阴影和外投影包含颜色、不透明度、偏移、半径、扩展、混合模式及可见性。截图可能激活目标页面，PNG 路径见 `result.screenshot.path`。
+
+批量检查可继续在 PowerShell 中用请求文件读取节点属性。
 
 ```powershell
 figma-relay sessions
