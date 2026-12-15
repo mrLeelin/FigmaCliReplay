@@ -757,6 +757,7 @@ function compactValidation(validation: JsonObject): JsonObject {
     "emptyTextCount",
     "textColorMismatchCount",
     "textStrokeMismatchCount",
+    "textInnerShadowMismatchCount",
     "sliceProblemCount",
     "emptySliceLayerCount",
     "missingSliceSourceFillCount",

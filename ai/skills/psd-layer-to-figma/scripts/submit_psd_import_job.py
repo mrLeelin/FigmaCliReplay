@@ -465,7 +465,7 @@ def validation_gate_summary(validation: dict) -> dict:
     fields = [
         "missingNodeCount", "emptyImageFillCount", "badTransformCount",
         "textClipRiskCount", "emptyTextCount", "textColorMismatchCount",
-        "textStrokeMismatchCount", "sliceProblemCount", "emptySliceLayerCount",
+        "textStrokeMismatchCount", "textInnerShadowMismatchCount", "sliceProblemCount", "emptySliceLayerCount",
         "missingSliceSourceFillCount", "indexOrderBad", "positionMismatchCount",
         "sizeMismatchCount",
     ]
@@ -531,7 +531,8 @@ def summary_passes_fast_gate(status: str, validation: dict, warning_count: int, 
     ]
     if status != "completed" or warning_count or error_count or not screenshot_path:
         return False
-    return all(validation.get(field) == 0 for field in required_zero_fields)
+    return validation.get("textInnerShadowMismatchCount", 0) == 0 and all(
+        validation.get(field) == 0 for field in required_zero_fields)
 
 
 def build_wait_summary(
@@ -620,7 +621,7 @@ def format_gate_checks(validation: dict) -> list[str]:
     fields = [
         "missingNodeCount", "emptyImageFillCount", "badTransformCount",
         "textClipRiskCount", "emptyTextCount", "textColorMismatchCount",
-        "textStrokeMismatchCount", "sliceProblemCount", "emptySliceLayerCount",
+        "textStrokeMismatchCount", "textInnerShadowMismatchCount", "sliceProblemCount", "emptySliceLayerCount",
         "missingSliceSourceFillCount", "indexOrderBad", "positionMismatchCount",
         "sizeMismatchCount",
     ]

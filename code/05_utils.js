@@ -4005,6 +4005,9 @@ function buildPsdLiveSourceState(node, root, storedSourceState) {
     }
     liveState.text.stroke = buildPsdLiveTextStroke(node, liveState.text.stroke);
     liveState.text.dropShadow = buildPsdLiveTextShadow(node, liveState.text.dropShadow);
+    const inner = buildPsdLiveTextShadow(node, liveState.text.innerShadow, "INNER_SHADOW");
+    if (inner) liveState.text.innerShadow = inner;
+    else delete liveState.text.innerShadow;
   }
   return normalizePsdSourceState({ sourceState: liveState });
 }
@@ -4132,12 +4135,13 @@ function buildPsdLiveTextStroke(node, storedStroke) {
   };
 }
 
-function buildPsdLiveTextShadow(node, storedShadow) {
-  if (verifyPsdTextShadow(node, storedShadow)) return clonePsdValue(storedShadow) ?? null;
+function buildPsdLiveTextShadow(node, storedShadow, type = "DROP_SHADOW") {
+  if (verifyPsdTextShadow(node, storedShadow, type)) return clonePsdValue(storedShadow) ?? null;
   const shadows = Array.isArray(node && node.effects)
-    ? node.effects.filter((effect) => effect && effect.visible !== false && effect.type === "DROP_SHADOW")
+    ? node.effects.filter((effect) => effect && effect.visible !== false && effect.type === type)
     : [];
   if (shadows.length === 0) return null;
+  if (type === "INNER_SHADOW") return { figmaDrift: "changed-inner-shadows", effects: clonePsdValue(shadows) };
   if (shadows.length !== 1 || Array.isArray(storedShadow) || storedShadow?.hardSpreadWithStroke === true) {
     return { figmaDrift: "changed-drop-shadows" };
   }
@@ -4649,11 +4653,11 @@ function psdTextShadowOffset(shadow) {
   return { x: -Math.cos(angle) * distance, y: Math.sin(angle) * distance };
 }
 
-function psdTextShadowEffects(shadowState) {
+function psdTextShadowEffects(shadowState, type = "DROP_SHADOW") {
   const shadows = Array.isArray(shadowState) ? shadowState : [shadowState];
   const enabled = shadows.filter((shadow) => shadow && shadow.enabled === true);
-  const effects = enabled.map(psdTextShadowEffect);
-  return enabled.length && enabled.every((shadow) => shadow.hardSpread === true)
+  const effects = enabled.map(shadow => psdTextShadowEffect(shadow, type));
+  return type === "DROP_SHADOW" && enabled.length && enabled.every((shadow) => shadow.hardSpread === true)
     ? expandPsdHardTextShadows(effects)
     : effects;
 }
@@ -4704,10 +4708,10 @@ function expandPsdHardTextShadows(effects) {
   return backToFront.reverse().flat();
 }
 
-function psdTextShadowEffect(shadow) {
+function psdTextShadowEffect(shadow, type) {
   const color = shadow.color || {};
   return {
-    type: "DROP_SHADOW",
+    type,
     color: {
       r: numericOr(color.r, 0),
       g: numericOr(color.g, 0),
@@ -4719,15 +4723,16 @@ function psdTextShadowEffect(shadow) {
     radius: shadow.hardSpreadWithStroke === true ? 0 : Math.max(0, numericOr(shadow.blur, 0)),
     spread: 0, // Figma text nodes have no spread property for shadows.
     visible: true,
-    blendMode: "NORMAL"
+    blendMode: shadow.blendMode || "NORMAL"
   };
 }
 
-function applyPsdTextShadow(node, shadowState) {
+function applyPsdTextShadow(node, shadowState, type = "DROP_SHADOW") {
   const retained = Array.isArray(node.effects)
-    ? node.effects.filter((effect) => !effect || effect.type !== "DROP_SHADOW")
+    ? node.effects.filter((effect) => !effect || effect.type !== type)
     : [];
-  node.effects = [...retained, ...psdTextShadowEffects(shadowState)];
+  const shadows = psdTextShadowEffects(shadowState, type);
+  node.effects = type === "INNER_SHADOW" ? [...shadows, ...retained] : [...retained, ...shadows];
 }
 
 async function applyPsdTextPlan(plan, pair, prepared) {
@@ -4806,6 +4811,7 @@ async function applyPsdMutationPlans(prepared) {
     }
     if (plan.changedPaths.includes("text.stroke")) applyPsdTextStroke(node, plan.incoming.text.stroke);
     if (plan.changedPaths.includes("text.dropShadow")) applyPsdTextShadow(node, plan.incoming.text.dropShadow);
+    if (plan.changedPaths.includes("text.innerShadow")) applyPsdTextShadow(node, plan.incoming.text.innerShadow, "INNER_SHADOW");
     if (plan.categories.some((category) => (
       category === "position" || category === "size" || category === "rotation"
     ))) {
@@ -4905,11 +4911,11 @@ function verifyPsdTextStroke(node, stroke) {
     && (!stroke.join || node.strokeJoin === stroke.join);
 }
 
-function verifyPsdTextShadow(node, shadowState) {
+function verifyPsdTextShadow(node, shadowState, type = "DROP_SHADOW") {
   const effects = Array.isArray(node && node.effects)
-    ? node.effects.filter((effect) => effect && effect.type === "DROP_SHADOW")
+    ? node.effects.filter((effect) => effect && effect.type === type)
     : [];
-  const expected = psdTextShadowEffects(shadowState);
+  const expected = psdTextShadowEffects(shadowState, type);
   return effects.length === expected.length && expected.every((shadow, index) => {
     const effect = effects[index];
     return effect.visible !== false
@@ -4964,6 +4970,7 @@ function verifyPsdAppliedFields(plans) {
       } else if (path === "text.textAlignHorizontal") valid = node.textAlignHorizontal === text.textAlignHorizontal;
       else if (path === "text.stroke") valid = verifyPsdTextStroke(node, text.stroke);
       else if (path === "text.dropShadow") valid = verifyPsdTextShadow(node, text.dropShadow);
+      else if (path === "text.innerShadow") valid = verifyPsdTextShadow(node, text.innerShadow, "INNER_SHADOW");
       else if (path === "nineSlice") {
         const slices = "children" in node ? node.children.filter(isPsdOwnedSliceChild) : [];
         const expectedSlices = plan.incoming.nineSlice && Array.isArray(plan.incoming.nineSlice.slices)
@@ -5650,6 +5657,7 @@ async function createTextLayer(root, layer, context) {
   text.textAlignVertical = "CENTER";
   applyPsdTextStroke(text, psdTextLayerStroke(layer, sourceText.stroke));
   applyPsdTextShadow(text, sourceText.dropShadow);
+  if (sourceText.innerShadow) applyPsdTextShadow(text, sourceText.innerShadow, "INNER_SHADOW");
 
   centerNodeOnLayer(text, layer);
   const sourceGeometry = layer.sourceState && layer.sourceState.geometry || {};
@@ -6140,6 +6148,7 @@ async function validateImportedRoot(root, orderedLayers, context) {
     emptyTextCount: 0,
     textColorMismatchCount: 0,
     textStrokeMismatchCount: 0,
+    textInnerShadowMismatchCount: 0,
     sliceProblemCount: 0,
     emptySliceLayerCount: 0,
     missingSliceSourceFillCount: 0,
@@ -6180,6 +6189,7 @@ async function validateImportedRoot(root, orderedLayers, context) {
       const textResult = validateTextAgainstLayer(node, layer);
       validation.textColorMismatchCount += textResult.fillMismatch ? 1 : 0;
       validation.textStrokeMismatchCount += textResult.strokeMismatch ? 1 : 0;
+      validation.textInnerShadowMismatchCount += textResult.innerShadowMismatch ? 1 : 0;
     }
     if (layer.mode === "nine-slice") {
       const expectedSliceCount = Array.isArray(layer.slices) ? layer.slices.length : 0;
@@ -6209,7 +6219,7 @@ function buildFinalStatus(context, validation) {
   if (!validation || validation.screenshotExported !== true) {
     return "completed_with_errors";
   }
-  const gateFields = ["missingNodeCount", "emptyImageFillCount", "badTransformCount", "textClipRiskCount", "emptyTextCount", "textColorMismatchCount", "textStrokeMismatchCount", "sliceProblemCount", "emptySliceLayerCount", "missingSliceSourceFillCount", "indexOrderBad", "positionMismatchCount", "sizeMismatchCount"];
+  const gateFields = ["missingNodeCount", "emptyImageFillCount", "badTransformCount", "textClipRiskCount", "emptyTextCount", "textColorMismatchCount", "textStrokeMismatchCount", "textInnerShadowMismatchCount", "sliceProblemCount", "emptySliceLayerCount", "missingSliceSourceFillCount", "indexOrderBad", "positionMismatchCount", "sizeMismatchCount"];
   for (const field of gateFields) {
     if (numericOr(validation[field], 0) > 0) {
       return "completed_with_errors";
@@ -6628,10 +6638,11 @@ function parseIndexFromName(name) {
 
 // Text 创建后与 manifest 的颜色、描边做全量对比。
 function validateTextAgainstLayer(node, layer) {
-  const sourceStroke = layer.sourceState && layer.sourceState.text && layer.sourceState.text.stroke;
+  const sourceText = layer.sourceState && layer.sourceState.text || {};
   return {
     fillMismatch: !psdTextFillMatches(node, layer, layer.w, layer.h),
-    strokeMismatch: !verifyPsdTextStroke(node, psdTextLayerStroke(layer, sourceStroke))
+    strokeMismatch: !verifyPsdTextStroke(node, psdTextLayerStroke(layer, sourceText.stroke)),
+    innerShadowMismatch: !verifyPsdTextShadow(node, sourceText.innerShadow, "INNER_SHADOW")
   };
 }
 
@@ -6675,7 +6686,7 @@ function isPsdTextFillPath(path) {
 }
 
 function isPsdTextAppearancePath(path) {
-  return isPsdTextFillPath(path) || path === "text.stroke" || path === "text.dropShadow";
+  return isPsdTextFillPath(path) || path === "text.stroke" || path === "text.dropShadow" || path === "text.innerShadow";
 }
 
 function psdTextFillAffected(plan) {

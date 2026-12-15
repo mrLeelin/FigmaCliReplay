@@ -190,6 +190,39 @@ test("native text projects Photoshop light angles away from the light source", a
   }
 });
 
+test("AUTO imports with an editable inner shadow and updates it independently of drop shadows", async () => {
+  const { api, root, context } = fixture();
+  const innerShadow = { enabled: true, angle: 90, distance: 6, opacity: 0.49, blur: 3, color: { r: 0, g: 0, b: 0 } };
+  const dropShadow = { enabled: true, angle: 0, distance: 2, blur: 4 };
+  const sourceState = { text: { innerShadow, dropShadow }, geometry: {}, display: {} };
+  const input = api.normalizeLayer(layer({ chars: "AUTO", sourceState }));
+  const node = await api.createLayerNode(root, input, context);
+  assert.equal(node.type, "TEXT");
+  assert.deepEqual(Array.from(node.effects, effect => effect.type), ["INNER_SHADOW", "DROP_SHADOW"]);
+  const [inner, drop] = node.effects;
+  assert.ok(Math.abs(inner.offset.x) < 1e-5);
+  assert.equal(inner.offset.y, 6);
+  assert.equal(inner.color.a, 0.49);
+  assert.equal(inner.radius, 3);
+  assert.equal(api.verifyPsdTextShadow(node, innerShadow, "INNER_SHADOW"), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(api.buildPsdLiveTextShadow(node, innerShadow, "INNER_SHADOW"))), innerShadow);
+  inner.color.a = 0.2;
+  assert.equal(api.validateTextAgainstLayer(node, input).innerShadowMismatch, true);
+  assert.notDeepEqual(JSON.parse(JSON.stringify(api.buildPsdLiveTextShadow(node, innerShadow, "INNER_SHADOW"))), innerShadow);
+  const update = async value => {
+    const incoming = { text: { dropShadow, ...(value ? { innerShadow: value } : {}) } };
+    const { changes } = incremental.diffPsdSourceStates(sourceState, incoming);
+    assert.deepEqual(changes.map(c => c.path), ["text.innerShadow"]);
+    await api.applyPsdMutationPlans({ plans: [{ source: input, target: { node }, incoming,
+      categories: ["textStyle"], changedPaths: changes.map(c => c.path) }] });
+  };
+  await update([innerShadow, { ...innerShadow, blendMode: "MULTIPLY" }]);
+  assert.deepEqual(Array.from(node.effects, e => e.blendMode), ["NORMAL", "MULTIPLY", "NORMAL"]);
+  await update(undefined);
+  assert.equal(node.effects.length, 1);
+  assert.equal(node.effects[0], drop);
+});
+
 test("PSD text creates and validates the full ordered shadow stack", async () => {
   const { api, root, context } = fixture();
   const shadows = [

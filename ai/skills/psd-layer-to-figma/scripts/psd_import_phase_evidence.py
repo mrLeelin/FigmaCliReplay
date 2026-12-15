@@ -211,6 +211,8 @@ def build_result_phase(path: Path | None, max_samples: int) -> dict[str, Any]:
     errors = result.get("errors") if isinstance(result.get("errors"), list) else []
     screenshot_pass, screenshot_evidence = screenshot_ok(result)
     gate_values = {key: validation.get(key) for key in REQUIRED_ZERO_GATES if key in validation}
+    if "textInnerShadowMismatchCount" in validation:
+        gate_values["textInnerShadowMismatchCount"] = validation["textInnerShadowMismatchCount"]
     missing_gates = [key for key in REQUIRED_ZERO_GATES if key not in validation]
     failing_gates = {
         key: value

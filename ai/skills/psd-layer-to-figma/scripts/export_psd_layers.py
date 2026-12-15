@@ -101,6 +101,13 @@ FIGMA_BLEND_MODE_BY_PSD_KEY = {
     "colr": "COLOR",
     "lum ": "LUMINOSITY",
 }
+# Layer style descriptors use different IDs from layer record blend keys.
+FIGMA_BLEND_MODE_BY_EFFECT = {
+    b"Nrml": "NORMAL", b"Mltp": "MULTIPLY", b"Scrn": "SCREEN", b"Ovrl": "OVERLAY",
+    b"Drkn": "DARKEN", b"Lghn": "LIGHTEN", b"CDdg": "COLOR_DODGE", b"CBrn": "COLOR_BURN",
+    b"HrdL": "HARD_LIGHT", b"SftL": "SOFT_LIGHT", b"Dfrn": "DIFFERENCE", b"Xclu": "EXCLUSION",
+    b"H   ": "HUE", b"Strt": "SATURATION", b"Clr ": "COLOR", b"Lmns": "LUMINOSITY",
+}
 
 
 def _u16(data: bytes, offset: int) -> int:
@@ -760,6 +767,8 @@ def _build_psd_source_state(
             "stroke": effects.get("stroke"),
             "dropShadow": effects.get("dropShadow"),
         }
+        if effects.get("innerShadow"):
+            text_state["innerShadow"] = effects["innerShadow"]
         if text_info.get("fillGradient"):
             text_state["fillGradient"] = text_info["fillGradient"]
         if text_info.get("fillRuns"):
@@ -949,6 +958,7 @@ def _extract_effect_section(payload: bytes, marker: bytes) -> Optional[bytes]:
         return None
     effect_markers = (
         b"DrSh",
+        b"IrSh",
         b"FrFX",
         b"IrGl",
         b"OrGl",
@@ -1013,11 +1023,11 @@ def _parse_stroke_effect(payload: Optional[bytes]) -> Optional[Dict[str, Any]]:
     }
 
 
-def _parse_drop_shadow_effect(payload: Optional[bytes]) -> Optional[Dict[str, Any]]:
-    """从 lfx2 的 DrSh 中解析文字投影效果。"""
+def _parse_shadow_effect(payload: Optional[bytes], marker: bytes) -> Optional[Dict[str, Any]]:
+    """描述符解码不可用时读取单个阴影。"""
     if not payload:
         return None
-    section = _extract_effect_section(payload, b"DrSh")
+    section = _extract_effect_section(payload, marker)
     if not section:
         return None
     opacity = _descriptor_double_after(section, b"OpctUntF#Prc")
@@ -1051,23 +1061,30 @@ def _effect_rgb(descriptor: Any) -> Optional[Dict[str, float]]:
     return {"r": red / 255, "g": green / 255, "b": blue / 255, "a": 1.0}
 
 
-def _read_text_shadows(payload: Optional[bytes], stroke: Optional[Dict[str, Any]]) -> Tuple[Any, Optional[Dict[str, Any]]]:
-    if not payload or b"DrSh" not in payload:
-        return None, stroke
+def _read_text_shadows(payload: Optional[bytes], stroke: Optional[Dict[str, Any]],
+                       global_angle: Optional[int]) -> Dict[str, Any]:
+    result = {"dropShadow": None, "stroke": stroke}
+    if not payload or (b"DrSh" not in payload and b"IrSh" not in payload):
+        return result
     try:
         from psd_tools.psd.descriptor import Descriptor, DescriptorBlock2, List as DescriptorList
 
         effects = DescriptorBlock2.frombytes(payload)
     except Exception:
-        return _parse_drop_shadow_effect(payload), stroke
+        result["dropShadow"] = _parse_shadow_effect(payload, b"DrSh")
+        inner = _parse_shadow_effect(payload, b"IrSh")
+        if inner:
+            result["innerShadow"] = inner
+        return result
     if not _effect_value(effects, b"masterFXSwitch", True):
-        return None, None
+        return {"dropShadow": None, "stroke": None}
 
     shadows = []
+    inner_shadows = []
     outline_shadow = None
     for item in effects.values():
         for effect in (item if isinstance(item, DescriptorList) else [item]):
-            if not isinstance(effect, Descriptor) or effect.classID != b"DrSh":
+            if not isinstance(effect, Descriptor) or effect.classID not in (b"DrSh", b"IrSh"):
                 continue
             if not _effect_value(effect, b"enab", False) or not _effect_value(effect, b"present", True):
                 continue
@@ -1084,16 +1101,23 @@ def _read_text_shadows(payload: Optional[bytes], stroke: Optional[Dict[str, Any]
             distance = _effect_value(effect, b"Dstn", 0)
             spread = _effect_value(effect, b"Ckmt", 0)
             blur = _effect_value(effect, b"blur", 0)
-            contour = effect.get(b"TrnS")
-            points = contour.get(b"Crv ", []) if contour is not None else []
-            linear_contour = contour is None or [
-                (_effect_value(point, b"Hrzn"), _effect_value(point, b"Vrtc")) for point in points
-            ] == [(0, 0), (255, 255)]
             shadow = {
                 "enabled": True, "present": True, "opacity": opacity,
                 "angle": _effect_value(effect, b"lagl", 0), "distance": distance,
                 "spread": spread, "blur": blur, "color": color,
             }
+            if effect.classID == b"IrSh":
+                mode = getattr(effect.get(b"Md  "), "enum", b"Nrml")
+                shadow["blendMode"] = FIGMA_BLEND_MODE_BY_EFFECT.get(mode, "NORMAL")
+                if global_angle is not None and _effect_value(effect, b"uglg", False):
+                    shadow["angle"] = global_angle
+                inner_shadows.append(shadow)
+                continue  # Inner shadows never supply an outside stroke.
+            contour = effect.get(b"TrnS")
+            points = contour.get(b"Crv ", []) if contour is not None else []
+            linear_contour = contour is None or [
+                (_effect_value(point, b"Hrzn"), _effect_value(point, b"Vrtc")) for point in points
+            ] == [(0, 0), (255, 255)]
             hard = (color and spread == 100 and blur > 0 and linear_contour
                     and _effect_value(effect, b"Nose", 0) == 0
                     and getattr(effect.get(b"Md  "), "enum", b"Nrml") == b"Nrml")
@@ -1108,12 +1132,14 @@ def _read_text_shadows(payload: Optional[bytes], stroke: Optional[Dict[str, Any]
                 outline_shadow = shadow
             shadows.append(shadow)
 
+    if inner_shadows:
+        result["innerShadow"] = inner_shadows if len(inner_shadows) > 1 else inner_shadows[0]
     # A stroke is painted above all shadows in Figma. When Photoshop uses
     # several hard shadows together, keep them all below the text face instead.
     if (stroke is None and outline_shadow and 1 < len(shadows) <= 3
             and any(shadow["distance"] > 0 for shadow in shadows)
             and all(shadow.get("hardSpread") for shadow in shadows)):
-        return shadows, None
+        return {**result, "dropShadow": shadows}
     for shadow in shadows:
         shadow.pop("hardSpread", None)
     if stroke is None and outline_shadow:
@@ -1123,7 +1149,9 @@ def _read_text_shadows(payload: Optional[bytes], stroke: Optional[Dict[str, Any]
         }
         shadows.remove(outline_shadow)
     # Keep the existing shape for PSDs with zero or one native shadow.
-    return (shadows if len(shadows) > 1 else next(iter(shadows), None)), stroke
+    result["dropShadow"] = shadows if len(shadows) > 1 else next(iter(shadows), None)
+    result["stroke"] = stroke
+    return result
 
 
 def _read_linear_overlay(effect: Any) -> Optional[Dict[str, Any]]:
@@ -1308,7 +1336,7 @@ def _read_text_fill_overlay(payload: Optional[bytes], base_color: Any, base_runs
     return unsupported
 
 
-def _build_text_info(tag_payloads: Dict[str, bytes]) -> Optional[Dict[str, Any]]:
+def _build_text_info(tag_payloads: Dict[str, bytes], global_angle: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """根据 TySh/lfx2 附加信息创建可编辑文字导入元数据。"""
     tysh_payload = tag_payloads.get("TySh")
     if not tysh_payload:
@@ -1342,7 +1370,7 @@ def _build_text_info(tag_payloads: Dict[str, bytes]) -> Optional[Dict[str, Any]]
         warnings.append(fill_overlay["unsupportedFillOverlay"])
     has_multiline = "\n" in characters if characters else False
     line_height_mode = "PIXELS" if has_multiline and leading is not None and leading > 0.01 else "AUTO"
-    drop_shadow, stroke = _read_text_shadows(effects_payload, _parse_stroke_effect(effects_payload))
+    effects = _read_text_shadows(effects_payload, _parse_stroke_effect(effects_payload), global_angle)
     return {
         "characters": characters or "",
         "fontFamily": font_family,
@@ -1359,16 +1387,14 @@ def _build_text_info(tag_payloads: Dict[str, bytes]) -> Optional[Dict[str, Any]]
         **fill_overlay,
         "textAlignHorizontal": alignment,
         "source": "TySh/EngineData",
-        "effects": {
-            "stroke": stroke,
-            "dropShadow": drop_shadow,
-        },
+        "effects": effects,
         "figma": {
             "fontFallbackCandidates": ([{"family": font_family, "style": "Regular"}] if font_family else []) + TEXT_FONT_FALLBACK_CANDIDATES,
             "notes": [
                 "PSD 字号默认按 1:1 写入 Figma；缺失原字体时先测量候选字体宽度，再按 bounds 做最小比例微调。",
                 "PSD FillColor Values 顺序为 A,R,G,B；Figma 颜色使用 R,G,B 的 0 到 1 通道。",
                 "FrFX/Sz 与零距离硬投影映射为 Figma 描边，其余已启用的 DrSh 按顺序映射为 DROP_SHADOW。",
+                "已启用的 IrSh 按顺序映射为可编辑的 INNER_SHADOW。",
             ],
         },
         "warnings": warnings,
@@ -2534,6 +2560,24 @@ def _decode_channel(payload: bytes, width: int, height: int) -> bytes:
     raise ValueError(f"不支持的 PSD 通道压缩类型: {compression}")
 
 
+def _global_light_angle(data: bytes, pos: int) -> Optional[int]:
+    """Read only Photoshop image resource 1037, skipping padded names and data."""
+    end = min(len(data), pos + 4 + _u32(data, pos))
+    pos += 4
+    while pos + 12 <= end and data[pos:pos + 4] == b"8BIM":
+        resource_id = _u16(data, pos + 4)
+        name_size = 1 + data[pos + 6]
+        pos += 6 + name_size + name_size % 2
+        if pos + 4 > end:
+            break
+        size = _u32(data, pos)
+        pos += 4
+        if resource_id == 1037 and size == 4 and pos + size <= end:
+            return _i32(data, pos)
+        pos += size + size % 2
+    return None
+
+
 def _parse_layer_records(data: bytes) -> Tuple[Dict[str, int], List[Dict[str, object]]]:
     """解析 PSD Header、Layer/Mask Info 和 Layer Records。"""
     signature = data[:4].decode("ascii", errors="replace")
@@ -2550,6 +2594,7 @@ def _parse_layer_records(data: bytes) -> Tuple[Dict[str, int], List[Dict[str, ob
 
     pos = 26
     pos += 4 + _u32(data, pos)
+    global_angle = _global_light_angle(data, pos)
     pos += 4 + _u32(data, pos)
     layer_mask_len = _u32(data, pos)
     pos += 4
@@ -2654,6 +2699,8 @@ def _parse_layer_records(data: bytes) -> Tuple[Dict[str, int], List[Dict[str, ob
         "colorMode": color_mode,
         "layerCountRaw": raw_count,
     }
+    if global_angle is not None:
+        canvas["globalAngle"] = global_angle
     return canvas, layers
 
 
@@ -2731,7 +2778,8 @@ def _write_layers(psd_path: Path, out_dir: Path, composite_check: bool,
             image,
             nine_slice_family_stats,
         )
-        text_info = None if common_component_info or nine_slice_info else _build_text_info(layer.get("_tagPayloads", {}))  # type: ignore[arg-type]
+        text_info = None if common_component_info or nine_slice_info else _build_text_info(
+            layer.get("_tagPayloads", {}), canvas.get("globalAngle"))  # type: ignore[arg-type]
         component_search_info = common_component_info
         if component_search_info is None and nine_slice_info is None and text_info is None:
             component_search_info = _build_component_search_info(
@@ -3158,6 +3206,9 @@ def _generate_summary(
                 "enabled": True,
                 "count": len(drop_shadow) if isinstance(drop_shadow, list) else 1,
             } if drop_shadow else None
+            inner_shadow = t.get("effects", {}).get("innerShadow")
+            if inner_shadow:
+                entry["innerShadow"] = {"enabled": True, "count": len(inner_shadow) if isinstance(inner_shadow, list) else 1}
             entry["fontFallback"] = t.get("figma", {}).get("fontFallbackCandidates", [])[:3]
             text_layers.append(entry)
         elif mode == "common-component":

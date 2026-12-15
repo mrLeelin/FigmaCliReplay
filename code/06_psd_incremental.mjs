@@ -139,7 +139,7 @@ var PSD_SOURCE_FIELD_DESCRIPTORS = [
   ["text.effectiveFontSize", "textStyle"], ["text.leading", "textStyle"],
   ["text.lineHeightMode", "textStyle"], ["text.textAlignHorizontal", "textStyle"],
   ["text.fillColor", "textStyle"], ["text.fillGradient", "textStyle"], ["text.fillRuns", "textStyle"], ["text.stroke", "textStyle"],
-  ["text.dropShadow", "textStyle"],
+  ["text.dropShadow", "textStyle"], ["text.innerShadow", "textStyle"],
   ["nineSlice", "nineSlice"],
 ];
 
@@ -181,7 +181,7 @@ function psdValuesEqualWithinTolerance(left, right, tolerance) {
 
 function psdValuesEqualForPath(path, before, after) {
   var tolerance = psdNumericToleranceForPath(path);
-  if (path === "text.fillColor" || path === "text.fillGradient" || path === "text.stroke" || path === "text.dropShadow") {
+  if (path === "text.fillColor" || path === "text.fillGradient" || path === "text.stroke" || path === "text.dropShadow" || path === "text.innerShadow") {
     tolerance = 0.001;
   }
   return tolerance > 0 && psdValuesEqualWithinTolerance(before, after, tolerance);

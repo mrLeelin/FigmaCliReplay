@@ -1,5 +1,6 @@
 import importlib.util
 import math
+import struct
 import unittest
 from pathlib import Path
 
@@ -52,14 +53,55 @@ def _gradient(reverse=False, gradient_type=b"Lnr "):
     })
 
 
-def _text_info(effects):
+def _text_info(effects, global_angle=None):
     return MODULE._build_text_info({
         "TySh": b"\x00" * 52 + b"/Text (Example) /FontSize 36 /FillColor << /Values [1 0 0 0] >>",
         "lfx2": effects,
-    })
+    }, global_angle)
 
 
 class PsdSourceStateTests(unittest.TestCase):
+    def test_inner_shadow_uses_global_light_only_when_requested(self):
+        resources = (b"8BIM" + struct.pack(">H4sI2s", 1000, bytes([2]) + b"ab", 1, b"x")
+                     + b"8BIM" + struct.pack(">HHIi", 1037, 0, 4, -45))
+        angle = MODULE._global_light_angle(struct.pack(">I", len(resources)) + resources, 0)
+        for use_global, expected in [(True, -45), (False, 90)]:
+            inner = _overlay(b"IrSh", {b"uglg": Bool(use_global), b"lagl": Double(90)})
+            text = _text_info(_effect_payload({b"IrSh": inner}), angle)
+            self.assertEqual(text["effects"]["innerShadow"]["angle"], expected)
+
+    def test_auto_inner_shadow_survives_color_overlay_and_disabled_drop_shadows(self):
+        inner = _overlay(b"IrSh", {
+            b"Clr ": _rgb(0, 0, 0), b"Opct": UnitFloat(49, b"#Prc"), b"lagl": Double(90),
+            b"Dstn": Double(6), b"Ckmt": Double(0), b"blur": Double(3),
+        })
+        text = _text_info(_effect_payload({
+            b"dropShadowMulti": List([_overlay(b"DrSh", {}, False)]), b"IrSh": inner,
+            b"SoFi": _overlay(b"SoFi", {b"Clr ": _rgb(113, 71, 200)}),
+        }))
+        layer = {"index": 1, "layerId": 2, "mode": "text", "name": "AUTO", "text": text,
+                 "x": 25, "y": 30, "width": 224, "height": 71, "path": "text.png", "opacity": 255, "visible": True}
+        layer["sourceState"] = MODULE._build_psd_source_state(
+            layer=layer, mode="text", content_hash="auto", constraints={}, text_info=text, nine_slice_info=None)
+        entry = MODULE._generate_summary({"canvas": {"width": 285, "height": 130}, "layers": [layer]}, None)["layers"][0]
+        shadow = entry["sourceState"]["text"]["innerShadow"]
+        self.assertEqual(entry["innerShadow"]["count"], 1)
+        self.assertEqual((shadow["opacity"], shadow["angle"], shadow["distance"], shadow["blur"],
+                          shadow["color"]["hex"], shadow["blendMode"]), (0.49, 90, 6, 3, "#000000", "NORMAL"))
+        self.assertEqual(entry["fillColor"]["hex"], "#7147C8")
+        self.assertIsNone(entry["dropShadow"])
+
+    def test_inner_only_stack_skips_disabled_effects_and_never_becomes_an_outline(self):
+        hard = _overlay(b"IrSh", {b"Clr ": _rgb(5, 6, 7), b"Ckmt": Double(100), b"blur": Double(3)})
+        multiply = _overlay(b"IrSh", {b"Md  ": Enumerated(b"BlnM", b"Mltp"), b"Dstn": Double(2)})
+        stack = {b"innerShadowMulti": List([hard, _overlay(b"IrSh", {}, False),
+                                           _overlay(b"IrSh", {b"Opct": Double(0)}), multiply])}
+        effects = _text_info(_effect_payload(stack))["effects"]
+        self.assertEqual([s["blendMode"] for s in effects["innerShadow"]], ["NORMAL", "MULTIPLY"])
+        self.assertIsNone(effects["stroke"])
+        self.assertIsNone(effects["dropShadow"])
+        self.assertFalse(_text_info(_effect_payload(stack, False))["effects"].get("innerShadow"))
+
     def test_matching_outside_stroke_supplies_hard_spread_for_translucent_shadow(self):
         for spread, stroke_size, stroke_opacity, stroke_position, marked in (
                 (100, 4, 100, b"OutF", True), (50, 4, 100, b"OutF", False),
