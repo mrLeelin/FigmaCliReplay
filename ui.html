@@ -8673,7 +8673,7 @@
     }
 
     // ─── 插件消息 ───
-    window.onmessage = function (event) {
+    window.onmessage = async function (event) {
       var message = event.data && event.data.pluginMessage;
       if (!message) return;
 
@@ -8769,6 +8769,25 @@
       if (["EXPORT_HTML_PROGRESS", "EXPORT_HTML_COLLECT_ERROR", "EXPORT_HTML_COLLECT_RESULT"].includes(message.type)) {
         handleLayeredHtmlMessage(message);
         return;
+      }
+
+      // CLI reuses the same layered renderer and chunked PSD assembler as the export panel.
+      if (message.type === "FIGMA_EXPORT_LAYERED_RESULT" && message.result && message.result.collected) {
+        if (!isExecuting || message.requestId !== executingRequestId || executingJobType !== "FIGMA_EXPORT_LAYERED") return;
+        try {
+          const collected = message.result.collected;
+          if (message.result.format === "HTML") {
+            const html = buildLayeredHtml(collected);
+            if (html.length > 48 * 1024 * 1024) throw new Error("HTML exceeds the CLI export limit. Export a smaller subtree.");
+            message.result = { status: "completed", nodeCount: collected.nodeCount, size: collected.size, html };
+          } else {
+            const assembled = await sendPsdExportToRelay(collected);
+            if (!assembled.psdPath || assembled.coverage?.complete === false) throw new Error("PSD assembly incomplete. Check the export log.");
+            message.result = { ...assembled, status: "completed" };
+          }
+        } catch (error) {
+          message.result = { status: "error", errors: [error.message || String(error)] };
+        }
       }
 
       // 本地 Relay 的 _RESULT 回传

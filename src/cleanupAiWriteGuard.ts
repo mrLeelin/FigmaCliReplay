@@ -43,6 +43,9 @@ const ReadOnlyJobTypes = new Set([
   "FIGMA_EXPORT_NODE_SCREENSHOT",
   // 设计编辑 inspect 只读取节点属性；FIGMA_APPLY_EDITS 不进入任何写入阶段集合，整理会话中一律被拒绝。
   "FIGMA_INSPECT_NODES",
+  "FIGMA_NODE_SCAN",
+  "FIGMA_EXPORT_ASSET",
+  "FIGMA_EXPORT_UNITY_TEXT",
 ]);
 
 const HierarchyJobTypes = new Set([

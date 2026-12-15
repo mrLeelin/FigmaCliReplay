@@ -184,11 +184,12 @@ function psdSelectionRoots(selection) {
   return roots;
 }
 
-async function handleExportPsdCollect(message) {
+async function handleExportPsdCollect(message, explicitNodes) {
   var requestId = message.requestId || "";
   var html = message.type === "EXPORT_HTML_COLLECT";
   var prefix = html ? "EXPORT_HTML" : "EXPORT_PSD";
   if (psdExportCollectBusy) {
+    if (explicitNodes) throw new Error("A layered export is already running.");
     figma.ui.postMessage({ type: prefix + "_COLLECT_ERROR", requestId: requestId, error: "已有导出正在采集，请等待完成。" });
     return;
   }
@@ -198,7 +199,7 @@ async function handleExportPsdCollect(message) {
     figma.skipInvisibleInstanceChildren = false;
     var scale = html || message.scale == null ? 1 : Number(message.scale);
     if (!(scale >= 0.1 && scale <= 8)) throw new Error("导出倍率必须在 0.1 到 8 之间。");
-    var selection = psdSelectionRoots(Array.prototype.slice.call(figma.currentPage.selection || []));
+    var selection = psdSelectionRoots(explicitNodes || Array.prototype.slice.call(figma.currentPage.selection || []));
     if (!selection.length) throw new Error("请先在 Figma 画布中选择节点。");
     var minX = Infinity, minY = Infinity;
     selection.forEach(function (node) {
@@ -254,12 +255,15 @@ async function handleExportPsdCollect(message) {
     });
     var size = { width: Math.max(1, right - left), height: Math.max(1, bottom - top) };
     nodes[0].bbox = { x: 0, y: 0, width: size.width, height: size.height };
-    figma.ui.postMessage({ type: prefix + "_COLLECT_RESULT", requestId: requestId, result: {
+    var collected = {
       schemaVersion: 2, nodes: nodes, size: size, scale: scale, imagesPrestretched: true,
       baseName: selection.length === 1 ? (selection[0].name || "export") : "selection",
       imageCount: images.length, nodeCount: nodes.length - 1
-    } });
+    };
+    if (explicitNodes) return collected;
+    figma.ui.postMessage({ type: prefix + "_COLLECT_RESULT", requestId: requestId, result: collected });
   } catch (error) {
+    if (explicitNodes) throw error;
     figma.ui.postMessage({ type: prefix + "_COLLECT_ERROR", requestId: requestId, error: error && error.message ? error.message : String(error) });
   } finally {
     figma.skipInvisibleInstanceChildren = skipInvisible;

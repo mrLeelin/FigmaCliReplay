@@ -6871,8 +6871,8 @@ function inferSliceKindFromSlices(slices) {
 }
 
 // 基于当前单选图片节点推断九宫边框，遇到不适合九宫的小图时只报错不创建。
-async function suggestNineSliceFromCurrentSelection() {
-  const source = getSingleSelectedImageNodeForNineSlice();
+async function suggestNineSliceFromCurrentSelection(explicitNode) {
+  const source = getSingleSelectedImageNodeForNineSlice(explicitNode);
   const suggestion = inferManualNineSliceBorderForSuggestion(source);
   const bounds = suggestion.bounds;
   const border = normalizeManualNineSliceBorder(suggestion.border, bounds.width, bounds.height);
@@ -7071,8 +7071,8 @@ function parseSpriteBorderJson(raw) {
 }
 
 // 从当前单选图片节点原地生成九宫或三切片；叶子图层会先转换为同名 Frame。
-async function createNineSliceFromCurrentSelection(job) {
-  const selectedSource = getSingleSelectedImageNodeForNineSlice();
+async function createNineSliceFromCurrentSelection(job, explicitNode) {
+  const selectedSource = getSingleSelectedImageNodeForNineSlice(explicitNode);
   const sourceHash = findFirstImageHash(selectedSource, true);
   const selectedBounds = getNodeBounds(selectedSource);
   const existingWrapper = findManualNineSliceWrapperForHiddenSource(selectedSource);
@@ -7143,8 +7143,10 @@ async function createNineSliceFromCurrentSelection(job) {
     throw new Error(`九宫生成校验失败：sliceProblem=${sliceProblems}, badTransform=${badTransformCount}`);
   }
 
-  figma.currentPage.selection = [source];
-  figma.viewport.scrollAndZoomIntoView([source]);
+  if (!explicitNode) {
+    figma.currentPage.selection = [source];
+    figma.viewport.scrollAndZoomIntoView([source]);
+  }
   return {
     status: "completed",
     sourceNodeId: source.id,
@@ -7191,8 +7193,8 @@ function buildEffectiveNineSliceBorder(border, sliceKind) {
 }
 
 // 校验当前选择必须且只能是一个带 IMAGE fill 的节点。
-function getSingleSelectedImageNodeForNineSlice() {
-  const selection = figma.currentPage.selection || [];
+function getSingleSelectedImageNodeForNineSlice(explicitNode) {
+  const selection = explicitNode ? [explicitNode] : figma.currentPage.selection || [];
   if (selection.length === 0) {
     throw new Error("请先在 Figma 画布中选择 1 个图片节点。");
   }
@@ -7980,11 +7982,11 @@ function sliceKindFromBorders(border) {
  * 处理选中文本样式同步到 Unity 的 Figma 侧采集。
  * 只读取一个 TEXT 节点，按 figma-to-prefab 的 TMP 材质规则生成 textMaterial。
  */
-async function handleExportSelectedTextStyleToUnity(message) {
+async function handleExportSelectedTextStyleToUnity(message, explicitNode) {
   const requestId = message && message.requestId ? String(message.requestId) : "";
   const job = message && message.job ? message.job : {};
   const syncColor = job.syncColor !== false;
-  const selection = figma.currentPage.selection || [];
+  const selection = explicitNode ? [explicitNode] : figma.currentPage.selection || [];
   try {
     if (selection.length !== 1) {
       throw new Error("请在 Figma 中只选择 1 个文本节点，当前选择数量：" + selection.length);
@@ -8020,19 +8022,11 @@ async function handleExportSelectedTextStyleToUnity(message) {
       textMaterial: buildSelectedTextMaterialSpec(strokeColor, strokeWeight, effects, fontSize, strokeAlign)
     };
 
-    figma.ui.postMessage({
-      type: "EXPORT_SELECTED_TEXT_STYLE_TO_UNITY_RESULT",
-      requestId,
-      ok: true,
-      result: {
-        status: "completed",
-        style,
-        syncColor: syncColor && !!fillColor,
-        warnings,
-        errors: []
-      }
-    });
+    const result = { status: "completed", style, syncColor: syncColor && !!fillColor, warnings, errors: [] };
+    if (explicitNode) return result;
+    figma.ui.postMessage({ type: "EXPORT_SELECTED_TEXT_STYLE_TO_UNITY_RESULT", requestId, ok: true, result });
   } catch (error) {
+    if (explicitNode) throw error;
     const messageText = error instanceof Error ? error.message : String(error);
     figma.ui.postMessage({
       type: "EXPORT_SELECTED_TEXT_STYLE_TO_UNITY_RESULT",

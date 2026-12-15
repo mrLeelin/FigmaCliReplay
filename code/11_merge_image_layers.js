@@ -82,9 +82,9 @@ async function renderMergedImageLayers(layers, bounds, scale, operation) {
   }
 }
 
-async function handleMergeImageLayers(message) {
+async function handleMergeImageLayers(message, explicitNodes) {
   const page = figma.currentPage;
-  const selection = page.selection.slice();
+  const selection = explicitNodes || page.selection.slice();
   const operation = pluginLogger.startOperation("figma.merge-image-layers", {
     operationId: message.requestId,
     data: { pageId: page.id, nodeIds: selection.map(node => node.id), selectedCount: selection.length }
@@ -94,6 +94,7 @@ async function handleMergeImageLayers(message) {
   if (mergingImageLayers) {
     const error = new Error("正在合并图层，请等待当前操作完成。");
     operation.fail(error, "本次合并未开始");
+    if (explicitNodes) throw error;
     reply({ error: error.message });
     return;
   }
@@ -126,7 +127,7 @@ async function handleMergeImageLayers(message) {
     output.fills = [{ type: "IMAGE", scaleMode: "CROP", imageHash: image.hash,
       imageTransform: [[1, 0, 0], [0, 1, 0]] }];
     const sourceIds = new Set(selection.map(node => node.id));
-    if (page.selection.length === selection.length && page.selection.every(node => sourceIds.has(node.id))) {
+    if (!explicitNodes && page.selection.length === selection.length && page.selection.every(node => sourceIds.has(node.id))) {
       page.selection = [output];
     }
     result = { ok: true, count: layers.length, nodeId: output.id, width: pixels.width, height: pixels.height, scale };
@@ -140,6 +141,10 @@ async function handleMergeImageLayers(message) {
     result = { error: error && typeof error.message === "string" ? error.message : String(error) };
   } finally {
     mergingImageLayers = false;
+  }
+  if (explicitNodes) {
+    if (result.error) throw new Error(result.error);
+    return { status: "completed", ...result };
   }
   reply(result);
 }

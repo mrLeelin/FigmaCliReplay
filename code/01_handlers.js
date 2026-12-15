@@ -158,6 +158,14 @@ await handleFigmaHierarchyCleanupAnalyze(message);
     return;
   }
 
+  if (message.type === "FIGMA_NODE_SCAN" || message.type === "FIGMA_EFFECTS"
+      || message.type === "FIGMA_EXPORT_ASSET" || message.type === "FIGMA_EXPORT_LAYERED"
+      || message.type === "FIGMA_MERGE_IMAGES" || message.type === "FIGMA_NINE_SLICE"
+      || message.type === "FIGMA_BACKUPS" || message.type === "FIGMA_EXPORT_UNITY_TEXT") {
+    await handleCliWorkflow(message);
+    return;
+  }
+
   if (message.type === "QUERY_PLUGIN_STATUS") {
     figma.ui.postMessage({
       type: "QUERY_PLUGIN_STATUS_RESULT",

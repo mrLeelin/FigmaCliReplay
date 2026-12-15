@@ -72,6 +72,7 @@ ORDER = [
     "09_export_psd.js",
     "10_design_edit.mjs",
     "11_merge_image_layers.js",
+    "12_cli_workflows.mjs",
 ]
 
 PROMPT_FILES = {
