@@ -17,27 +17,14 @@ function uiFunction(name) {
   return ui.slice(start, end + "\n    }".length);
 }
 
-function buildPrompt(selection, overrides = {}) {
-  const deps = {
-    lastSelectionData: selection,
-    relayRuntimePaths: { pluginRoot: "C:/Portable Relay" },
-    relaySessionId: "relay-session-example",
-    AiPromptTemplates: templates,
-    ...overrides,
-  };
-  const names = ["getHtmlMotionSelection", "buildHtmlMotionPrompt", "renderAiPromptTemplate", "readAiPromptTemplate"];
-  return Function(...Object.keys(deps), names.map(uiFunction).join("\n") + "\nreturn buildHtmlMotionPrompt();")(
-    ...Object.values(deps),
-  );
-}
-
-function promptContext(prompt) {
-  return JSON.parse(prompt.split("```json\n")[1].split("\n```")[0]);
-}
+const buildPrompt = Function("AiPromptTemplates",
+  ["normalizeRelayPluginRoot", "buildHtmlMotionPrompt", "renderAiPromptTemplate", "readAiPromptTemplate"]
+    .map(uiFunction).join("\n") + "\nreturn buildHtmlMotionPrompt;"
+)(templates);
 
 test("HTML motion tab is wired and the referenced skill and template are shipped", () => {
   assert.match(ui, /data-prompt="htmlMotion"[^>]*>HTML 动态效果<\/button>/);
-  assert.match(ui, /id="copyHtmlMotionPromptBtn"[^>]*>复制提示词<\/button>/);
+  assert.match(ui, /id="copyHtmlMotionPromptBtn"[^>]*>复制动画提示词<\/button>/);
   assert.match(ui, /copyHtmlMotionPromptBtn\.addEventListener\("click", copyHtmlMotionPrompt\)/);
   assert.doesNotMatch(block, /<\/script[\s>]|<!--/i);
   assert.equal(templates.htmlMotion, read("../prompts/html-motion.md").trim());
@@ -75,46 +62,38 @@ test("one-click HTML output embeds assets and safely preserves nested source lay
   assert.equal(config.assets[text.asset], "data:image/png;base64,AQ==");
 });
 
-test("short prompt links local files and uses only a uniquely selected node", () => {
-  const node = { id: "12:34", type: "FRAME", name: "反馈 {{skillPath}}", width: 640, height: 804 };
-  const selection = { fileKey: "file-key", pageId: "0:1", pageName: "Page 1", nodes: [node] };
-  const prompt = buildPrompt(selection);
-
+test("post-export prompt calls the plugin skill by absolute path and uses the attached HTML", () => {
+  const prompt = buildPrompt("C:\\Portable Relay\\", "签到切图.html");
   assert.ok(prompt.includes("C:/Portable Relay/" + skill));
-  assert.ok(prompt.includes("C:/Portable Relay/" + template));
-  assert.match(prompt, /本机绝对路径/);
-  assert.doesNotMatch(prompt, /--job-type relay\.status/);
-  assert.doesNotMatch(prompt, /<!doctype html>|^name: figma-to-interactive-html/m);
-  assert.ok(prompt.length < 1400, "prompt stays compact");
-  assert.deepEqual(promptContext(prompt), {
-    pluginRoot: "C:/Portable Relay",
-    sessionId: "relay-session-example",
-    selection: { fileKey: "file-key", pageId: "0:1", pageName: "Page 1", nodeId: "12:34",
-      type: "FRAME", name: node.name, width: 640, height: 804 },
-  });
-  assert.equal(promptContext(buildPrompt({ ...selection, nodes: [node, node] })).selection, null);
-  const portable = buildPrompt(null, { relayRuntimePaths: null, relaySessionId: "" });
-  assert.ok(portable.includes("技能：`" + skill));
-  assert.ok(portable.includes("模板：`" + template));
-  assert.match(portable, /figma-relay control --job-type relay\.status --payload-file/);
-  assert.match(portable, /result\.gateway\.pluginRoot/);
-  assert.deepEqual(promptContext(portable), {
-    pluginRoot: null, sessionId: null, selection: null,
-  });
-  const windows = buildPrompt(null, { relayRuntimePaths: { pluginRoot: "C:\\Portable Relay\\" } });
-  assert.ok(windows.includes("C:/Portable Relay/" + skill));
+  assert.match(prompt, /建议文件名为「签到切图\.html」/);
+  assert.match(prompt, /以我附上的 HTML 或本地路径为准/);
+  assert.match(prompt, /直接设计并制作一版/);
+  assert.match(prompt, /退场动画按需添加/);
+  assert.doesNotMatch(buildPrompt("/opt/relay"), /建议文件名/);
+  assert.ok(buildPrompt("\\\\server\\share\\Relay").includes("//server/share/Relay/" + skill));
+  assert.throws(() => buildPrompt(""), /先连接 Relay/);
+  assert.throws(() => buildPrompt("relative/Relay"), /必须是绝对本地路径/);
 });
 
-test("a denied clipboard shows the complete prompt in a selected text area", async () => {
-  const prompt = buildPrompt(null);
+test("clipboard fallback opens the preview and selects all text after resolving the plugin path", async () => {
+  const paths = {};
+  const link = { hidden: false, download: "签到切图.html" };
+  const prompt = buildPrompt("E:/Relay",link.download);
   const status = {};
   const manual = {
-    hidden: true,
     focus() { this.focused = true; },
     select() { this.selected = true; },
   };
+  const preview = { open: false };
+  const button = {};
   const deps = {
-    buildHtmlMotionPrompt: () => prompt,
+    buildHtmlMotionPrompt: buildPrompt,
+    relayConnected: false,
+    relayRuntimePaths: paths,
+    refreshRelayRuntimePaths: async () => { paths.pluginRoot = "E:/Relay"; },
+    downloadLayeredHtmlLink: link,
+    htmlMotionPromptPreview: preview,
+    copyHtmlMotionPromptBtn: button,
     htmlMotionManualPrompt: manual,
     htmlMotionStatus: status,
     copyTextWithFallback: async (text) => {
@@ -122,13 +101,15 @@ test("a denied clipboard shows the complete prompt in a selected text area", asy
       return false;
     },
   };
-  const copy = Function(...Object.keys(deps), uiFunction("copyHtmlMotionPrompt") + "\nreturn copyHtmlMotionPrompt;")(
+  const copy = Function(...Object.keys(deps),
+    uiFunction("updateHtmlMotionPromptPreview") + "\n" + uiFunction("copyHtmlMotionPrompt") + "\nreturn copyHtmlMotionPrompt;")(
     ...Object.values(deps),
   );
   await copy();
-  assert.equal(manual.hidden, false);
+  assert.equal(preview.open, true);
   assert.equal(manual.value, prompt);
   assert.equal(manual.focused, true);
   assert.equal(manual.selected, true);
+  assert.equal(button.disabled, false);
   assert.match(status.textContent, /手动复制/);
 });
