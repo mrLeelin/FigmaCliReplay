@@ -187,6 +187,9 @@ export function designEditDescribeNode(node, options) {
   if (text) info.text = text;
   const instance = designEditInstance(node);
   if (instance) info.instance = instance;
+  if (node.type === "COMPONENT_SET" || (node.type === "COMPONENT" && node.parent?.type !== "COMPONENT_SET")) {
+    info.componentPropertyDefinitions = node.componentPropertyDefinitions;
+  }
   const bound = designEditBoundVariables(node);
   if (bound) info.boundVariables = bound;
   if ("children" in node && Array.isArray(node.children)) info.childCount = node.children.length;
@@ -1136,6 +1139,166 @@ async function handleFigmaApplyEdits(message) {
     operation.fail(error, "设计编辑异常");
   }
   figma.ui.postMessage({ type: "FIGMA_APPLY_EDITS_RESULT", requestId: message.requestId, result });
+}
+
+async function designEditPrepareComponentSource(item, sourceIds, runtime) {
+  const id = item?.nodeId;
+  if (typeof id !== "string" || !id) throw new Error("nodeId is required");
+  const name = typeof item.name === "string" ? item.name.trim() : undefined;
+  if (item.name !== undefined && (!name || name.length > 200)) {
+    throw new Error(id + ": name must contain 1–200 characters");
+  }
+  const node = await runtime.getNodeByIdAsync(id);
+  if (!node || node.removed || ["DOCUMENT", "PAGE", "COMPONENT", "COMPONENT_SET"].includes(node.type)) {
+    throw new Error("Expected a convertible scene node: " + id);
+  }
+  for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+    if (sourceIds.has(ancestor.id)) throw new Error(id + ": cannot convert a node and its ancestor in the same batch");
+    if (["COMPONENT", "COMPONENT_SET", "INSTANCE"].includes(ancestor.type)) {
+      throw new Error(id + ": cannot convert a node inside a component or instance");
+    }
+  }
+  return { node, sourceNodeId: id, name: name ?? node.name };
+}
+
+/** Resolve every source before writing. A native API failure stops subsequent conversions. */
+export async function designEditConvertNodesToComponents(job, runtime) {
+  const items = job.items;
+  const blocked = (message) => ({ status: "blocked", allPass: false, components: [], errors: [message] });
+  if (!Array.isArray(items) || items.length < 1 || items.length > 50) return blocked("items must contain 1–50 sources");
+  const sourceIds = new Set(items.map((item) => item?.nodeId));
+  if (sourceIds.size !== items.length) return blocked("Duplicate source node in items");
+  let sources;
+  try {
+    sources = await Promise.all(items.map((item) => designEditPrepareComponentSource(item, sourceIds, runtime)));
+  } catch (error) {
+    return blocked(designEditErrorMessage(error));
+  }
+
+  const components = [];
+  const errors = [];
+  let failedNodeId;
+  for (const { node, sourceNodeId, name } of sources) {
+    try {
+      const component = runtime.createComponentFromNode(node);
+      const result = {
+        sourceNodeId,
+        componentId: component.id,
+        componentName: component.name,
+        nodeType: component.type,
+        parentId: component.parent?.id,
+      };
+      components.push(result);
+      if (component.name !== name) component.name = name;
+      result.componentName = component.name;
+    } catch (error) {
+      failedNodeId = sourceNodeId;
+      errors.push(sourceNodeId + ": " + designEditErrorMessage(error));
+      break;
+    }
+  }
+  try {
+    if (components.length > 0) runtime.commitUndo?.();
+  } catch (error) {
+    errors.push("Could not commit the undo step: " + designEditErrorMessage(error));
+  }
+  const allPass = errors.length === 0;
+  return {
+    status: allPass ? "completed" : "error", allPass, components, failedNodeId, errors,
+    summary: { requested: items.length, converted: components.length },
+  };
+}
+
+export async function designEditConvertNodeToComponent(job, runtime) {
+  const result = await designEditConvertNodesToComponents({ items: [job] }, runtime);
+  const component = result.components[0];
+  if (result.allPass) return { status: "completed", allPass: true, ...component, summary: component };
+  const errors = component
+    ? result.errors.map((message) => "Component " + component.componentId + " was created, then the operation failed: " + message)
+    : result.errors;
+  return { status: result.status, allPass: false, sourceNodeId: job.nodeId, componentId: component?.componentId, errors };
+}
+
+async function handleFigmaConvertNodeToComponent(message) {
+  const job = message.job || {};
+  const operation = pluginLogger.startOperation("design-edit.convert-component", {
+    operationId: message.operationId || message.requestId,
+    data: { requestId: message.requestId, nodeId: job.nodeId },
+  });
+  const result = await designEditConvertNodeToComponent(job, figma);
+  if (result.allPass) operation.succeed("Component created in place", result.summary);
+  else operation.fail(new Error(result.errors[0]), "Component conversion failed", {
+    sourceNodeId: result.sourceNodeId, componentId: result.componentId,
+  });
+  figma.ui.postMessage({ type: "FIGMA_CONVERT_NODE_TO_COMPONENT_RESULT", requestId: message.requestId, result });
+}
+
+async function handleFigmaConvertNodesToComponents(message) {
+  const result = await designEditConvertNodesToComponents(message.job || {}, figma);
+  figma.ui.postMessage({ type: "FIGMA_CONVERT_NODES_TO_COMPONENTS_RESULT", requestId: message.requestId, result });
+}
+
+/** Resolve a target and apply one Figma-native instance or component property operation. */
+export async function designEditManageComponent(job, runtime) {
+  const { nodeId, action } = job;
+  const op = action?.op;
+  const result = { nodeId, op };
+  try {
+    if (typeof nodeId !== "string" || !nodeId) throw new Error("nodeId is required");
+    const node = await runtime.getNodeByIdAsync(nodeId);
+    if (!node || node.removed) throw new Error("Node not found: " + nodeId);
+    switch (op) {
+      case "swapInstance": {
+        if (node.type !== "INSTANCE") throw new Error("Target must be an instance");
+        const component = await runtime.getNodeByIdAsync(action.componentId);
+        if (component?.type !== "COMPONENT" || component.removed) throw new Error("Replacement must be a component");
+        node.swapComponent(component);
+        result.componentId = component.id;
+        break;
+      }
+      case "detachInstance": {
+        if (node.type !== "INSTANCE") throw new Error("Target must be an instance");
+        for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+          if (ancestor.type === "INSTANCE") throw new Error("Select the outer instance to avoid detaching its ancestors implicitly");
+        }
+        result.frameId = node.detachInstance().id;
+        break;
+      }
+      case "resetInstanceOverrides":
+        if (node.type !== "INSTANCE") throw new Error("Target must be an instance");
+        if (typeof node.removeOverrides === "function") node.removeOverrides();
+        else node.resetOverrides();
+        break;
+      case "addComponentProperty":
+      case "removeComponentProperty":
+        if (node.type !== "COMPONENT_SET" && (node.type !== "COMPONENT" || node.parent?.type === "COMPONENT_SET")) {
+          throw new Error("Target must be a standalone component or a component set");
+        }
+        if (op === "addComponentProperty") {
+          const { type, defaultValue } = action.definition;
+          if (type === "INSTANCE_SWAP") {
+            const component = await runtime.getNodeByIdAsync(defaultValue);
+            if (component?.type !== "COMPONENT" || component.removed) throw new Error("Default value must identify a component");
+          }
+          result.propertyKey = node.addComponentProperty(action.name, type, defaultValue);
+        } else {
+          node.deleteComponentProperty(action.propertyKey);
+          result.propertyKey = action.propertyKey;
+        }
+        break;
+      default:
+        throw new Error("Unsupported component action: " + op);
+    }
+    runtime.commitUndo?.();
+    return { status: "completed", allPass: true, ...result, summary: result };
+  } catch (error) {
+    return { status: "error", allPass: false, ...result, errors: [designEditErrorMessage(error)] };
+  }
+}
+
+async function handleFigmaManageComponent(message) {
+  const result = await designEditManageComponent(message.job || {}, figma);
+  figma.ui.postMessage({ type: "FIGMA_MANAGE_COMPONENT_RESULT", requestId: message.requestId, result });
 }
 
 /** 插件 handler：注入 Figma 运行时依赖，结果通过 _RESULT 消息回传 UI。 */

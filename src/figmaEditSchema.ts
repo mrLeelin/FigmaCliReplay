@@ -1,13 +1,17 @@
 import { z } from "zod";
 
-/** 通用设计编辑 job：只读 inspect 与白名单批量写入。Relay 在派发前严格校验，插件只执行通过校验的操作。 */
+/** 通用设计编辑 job 由 Relay 在派发前严格校验。 */
 export const FIGMA_INSPECT_NODES = "FIGMA_INSPECT_NODES";
 export const FIGMA_APPLY_EDITS = "FIGMA_APPLY_EDITS";
+export const FIGMA_CONVERT_NODE_TO_COMPONENT = "FIGMA_CONVERT_NODE_TO_COMPONENT";
+export const FIGMA_CONVERT_NODES_TO_COMPONENTS = "FIGMA_CONVERT_NODES_TO_COMPONENTS";
+export const FIGMA_MANAGE_COMPONENT = "FIGMA_MANAGE_COMPONENT";
 
 export const MAX_INSPECT_NODE_IDS = 50;
 export const MAX_EDITS_PER_BATCH = 100;
 
 const figmaNodeId = z.string().regex(/^I?-?\d+:\d+(;-?\d+:\d+)*$/, "invalid Figma node id");
+const nodeName = z.string().trim().min(1).max(200);
 const tempId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "invalid tempId");
 /** 写入目标：真实节点 ID，或同批 create 操作产生的 temp:<tempId>。 */
 const nodeRef = z.union([figmaNodeId, z.string().regex(/^temp:[A-Za-z0-9_-]{1,64}$/, "invalid temp reference")]);
@@ -54,7 +58,7 @@ const editOp = z.discriminatedUnion("op", [
   z.object({ op: z.literal("setCornerRadius"), nodeId: nodeRef, radius: z.number().finite().min(0).max(10000) }).strict(),
   z.object({ op: z.literal("setOpacity"), nodeId: nodeRef, opacity: unit }).strict(),
   z.object({ op: z.literal("setVisible"), nodeId: nodeRef, visible: z.boolean() }).strict(),
-  z.object({ op: z.literal("rename"), nodeId: nodeRef, name: z.string().trim().min(1).max(200) }).strict(),
+  z.object({ op: z.literal("rename"), nodeId: nodeRef, name: nodeName }).strict(),
   z.object({ op: z.literal("setText"), nodeId: nodeRef, characters: z.string().max(5000) }).strict(),
   z.object({
     op: z.literal("setTextStyle"), nodeId: nodeRef,
@@ -78,7 +82,7 @@ const editOp = z.discriminatedUnion("op", [
   }).strict(),
   z.object({
     op: z.literal("createFrame"), parentId: nodeRef, tempId,
-    name: z.string().trim().min(1).max(200), width: size, height: size,
+    name: nodeName, width: size, height: size,
     x: coordinate.optional(), y: coordinate.optional(), index: z.number().int().min(0).max(100000).optional(),
   }).strict(),
   z.object({
@@ -181,16 +185,62 @@ export const figmaInspectNodesJobSchema = z.object({
   includeText: z.boolean().default(true),
 }).strict();
 
-/** 校验结果：只对两个设计编辑 job 生效，其余 jobType 返回 undefined 表示不处理。 */
+const componentSource = z.object({
+  nodeId: figmaNodeId,
+  name: nodeName.optional(),
+}).strict();
+
+export const figmaConvertNodeToComponentJobSchema = componentSource.extend({
+  type: z.literal(FIGMA_CONVERT_NODE_TO_COMPONENT),
+});
+
+export const figmaConvertNodesToComponentsJobSchema = z.object({
+  type: z.literal(FIGMA_CONVERT_NODES_TO_COMPONENTS),
+  items: z.array(componentSource).min(1).max(50),
+}).strict().superRefine(({ items }, context) => {
+  const ids = new Set<string>();
+  items.forEach(({ nodeId }, index) => {
+    if (ids.has(nodeId)) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["items", index, "nodeId"], message: "duplicate source node" });
+    }
+    ids.add(nodeId);
+  });
+});
+
+const componentPropertyDefinition = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("BOOLEAN"), defaultValue: z.boolean() }).strict(),
+  z.object({ type: z.literal("TEXT"), defaultValue: z.string().max(5000) }).strict(),
+  z.object({ type: z.literal("INSTANCE_SWAP"), defaultValue: figmaNodeId }).strict(),
+]);
+
+export const figmaManageComponentJobSchema = z.object({
+  type: z.literal(FIGMA_MANAGE_COMPONENT),
+  nodeId: figmaNodeId,
+  action: z.discriminatedUnion("op", [
+    z.object({ op: z.literal("swapInstance"), componentId: figmaNodeId }).strict(),
+    z.object({ op: z.literal("detachInstance") }).strict(),
+    z.object({ op: z.literal("resetInstanceOverrides") }).strict(),
+    z.object({ op: z.literal("addComponentProperty"), name: nodeName, definition: componentPropertyDefinition }).strict(),
+    z.object({ op: z.literal("removeComponentProperty"), propertyKey: z.string().min(1).max(500) }).strict(),
+  ]),
+}).strict();
+
+/** 其余 jobType 返回 undefined，继续走各自的处理流程。 */
 export type FigmaEditJobValidation =
   | { ok: true; job: Record<string, unknown>; editCount: number; opCounts: Record<string, number> }
   | { ok: false; message: string; issueCount: number };
 
 const MAX_ISSUES_IN_MESSAGE = 5;
+const designEditJobSchemas = new Map<string, z.ZodType>([
+  [FIGMA_APPLY_EDITS, figmaApplyEditsJobSchema],
+  [FIGMA_INSPECT_NODES, figmaInspectNodesJobSchema],
+  [FIGMA_CONVERT_NODE_TO_COMPONENT, figmaConvertNodeToComponentJobSchema],
+  [FIGMA_CONVERT_NODES_TO_COMPONENTS, figmaConvertNodesToComponentsJobSchema],
+  [FIGMA_MANAGE_COMPONENT, figmaManageComponentJobSchema],
+]);
 
 export function validateFigmaEditJob(jobType: string, job: Record<string, unknown>): FigmaEditJobValidation | undefined {
-  const schema = jobType === FIGMA_APPLY_EDITS ? figmaApplyEditsJobSchema
-    : jobType === FIGMA_INSPECT_NODES ? figmaInspectNodesJobSchema : undefined;
+  const schema = designEditJobSchemas.get(jobType);
   if (!schema) return undefined;
   const parsed = schema.safeParse({ ...job, type: jobType });
   if (!parsed.success) {

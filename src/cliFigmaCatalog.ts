@@ -1,4 +1,8 @@
-import { figmaApplyEditsJobSchema, figmaInspectNodesJobSchema } from "./figmaEditSchema.js";
+import {
+  FIGMA_CONVERT_NODE_TO_COMPONENT, FIGMA_CONVERT_NODES_TO_COMPONENTS, FIGMA_MANAGE_COMPONENT,
+  figmaApplyEditsJobSchema, figmaConvertNodeToComponentJobSchema, figmaConvertNodesToComponentsJobSchema,
+  figmaInspectNodesJobSchema, figmaManageComponentJobSchema,
+} from "./figmaEditSchema.js";
 import { jobPayloadSchema } from "./cliSchema.js";
 
 type Schema = Record<string, unknown>;
@@ -79,6 +83,18 @@ export const figmaOperations: FigmaOperation[] = [
   operation("FIGMA_CREATE_COMPONENT_SET_VARIANTS", "Create component variants from a target container's children or current selection.", targeted({ plan: componentPlan, options: screenshotOptions }), { target: exampleTarget, plan: { componentSetName: "Button", variantProperty: "State", variants: [{ nodeId: "12:35", value: "Default" }, { nodeId: "12:36", value: "Pressed" }] } }, "code/05_utils.js", ["Creates components and normally replaces originals with instances while retaining a backup.", legacyNote]),
   operation("FIGMA_ADD_COMPONENT_SET_VARIANTS", "Add currently selected sources as variants of an existing component set.", object({ target: object({ componentSetId: str }, ["componentSetId"], true), plan: componentPlan, options: screenshotOptions }, ["target"], true), { target: { componentSetId: "12:34" }, plan: { variants: [{ nodeId: "12:35", value: "Disabled" }] } }, "code/05_utils.js", [selectionNote, "Mutates the component set.", legacyNote]),
   operation("FIGMA_CREATE_COMPONENT_FROM_SELECTION", "Create a component from the current selected nodes.", object({ plan: object({ componentName: str }, [], true), options: screenshotOptions }, [], true), { plan: { componentName: "Button" } }, "code/05_utils.js", [selectionNote, "Creates a reusable component from clones of the selection.", legacyNote]),
+  operation(FIGMA_CONVERT_NODE_TO_COMPONENT, "Convert an existing node to a component in place and optionally rename it.", jobPayloadSchema(figmaConvertNodeToComponentJobSchema), { nodeId: "12:34", name: "Button" }, "code/10_design_edit.mjs", [
+    "Targets the supplied nodeId. Figma determines which nodes can be converted.",
+    "Returns componentId, which can differ from the source node ID. If name is omitted, the source name is retained.",
+  ]),
+  operation(FIGMA_CONVERT_NODES_TO_COMPONENTS, "Batch convert existing nodes to components in place with optional names.", jobPayloadSchema(figmaConvertNodesToComponentsJobSchema), { items: [{ nodeId: "12:34", name: "Button" }, { nodeId: "12:35", name: "Icon" }] }, "code/10_design_edit.mjs", [
+    "Resolves all source IDs before writing. Sources cannot contain one another.",
+    "If a native conversion fails, earlier conversions remain. Use task-status with the original request ID to recover their new component IDs.",
+  ]),
+  operation(FIGMA_MANAGE_COMPONENT, "Swap or detach an instance, reset overrides, or add or remove component properties.", jobPayloadSchema(figmaManageComponentJobSchema), { nodeId: "12:34", action: { op: "swapInstance", componentId: "12:35" } }, "code/10_design_edit.mjs", [
+    "Swaps using Figma's override-preserving behavior. Detach returns frameId and requires an instance outside other instances.",
+    "Property actions target a standalone main component or its component set. Use the exact propertyKey returned by addComponentProperty or FIGMA_INSPECT_NODES.",
+  ]),
   operation("FIGMA_REBUILD_COMPONENT_SET_FROM_SIBLINGS", "Build a component set from siblings of the single selected source.", object({ plan: componentPlan, options: screenshotOptions }, [], true), { plan: { componentSetName: "Button", variantProperty: "State", createBackup: true } }, "code/05_utils.js", [selectionNote, "Requires one selected source with valid sibling sources; may replace originals with instances.", legacyNote]),
   operation("FIGMA_CREATE_COMPONENT_SET_FROM_NODE_GROUPS", "Create component variants from explicit groups of node IDs.", targeted({ plan: object({ componentSetName: str, variantProperty: str, groups: array(object({ name: str, value: str, nodeIds: array(str, 1), properties: { type: "object", additionalProperties: { type: "string" } } }, ["nodeIds"], true), 1), createBackup: bool, replaceOriginalsWithInstances: bool }, ["groups"], true), options: screenshotOptions }, ["plan"]), { target: exampleTarget, plan: { componentSetName: "Button", groups: [{ name: "Default", value: "Default", nodeIds: ["12:35"] }, { name: "Pressed", value: "Pressed", nodeIds: ["12:36"] }] } }, "code/05_utils.js", ["Creates components and normally replaces grouped sources with instances.", legacyNote]),
   operation("CREATE_GRID_COMPONENT", "Create a reusable grid-slot component from a prepared slot manifest.", object({ rootNodeId: str, componentName: { ...str, default: "C_GridSlot" }, slots: array(object({ nodes: array(object({ id: str, key: str }, ["id"], true)) }, ["nodes"], true), 2), referenceSlotIndex: { type: "integer", minimum: 0, default: 0 }, textNodeIds: nodeIds, booleanNodeIds: nodeIds, variantNodeId: str }, ["rootNodeId", "slots"], true), { rootNodeId: "12:34", slots: [{ nodes: [{ id: "12:35", key: "background" }] }, { nodes: [{ id: "12:36", key: "background" }] }] }, "code/05_utils.js", ["Mutates the grid hierarchy and creates component instances.", legacyNote]),

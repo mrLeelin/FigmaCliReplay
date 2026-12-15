@@ -16,6 +16,7 @@ import { RuntimeRelay } from "../dist/runtimeRelay.js";
 import { WebSocketGateway } from "../dist/websocketGateway.js";
 import { UnityProjectRegistry } from "../dist/unityProjectRegistry.js";
 import { createRelayControlHandler } from "../dist/relayControl.js";
+import { designEditConvertNodeToComponent, designEditConvertNodesToComponents } from "../code/10_design_edit.mjs";
 
 const cliPath = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
@@ -188,6 +189,121 @@ test("CLI queries Figma selection through WebSocket in both directions", { timeo
   assert.equal(requestLogs[0].status, "started");
   assert.ok(requestLogs.some((event) => event.status === "progress"));
   assert.equal(requestLogs.at(-1).status, "succeeded");
+});
+
+test("CLI converts an explicit node in place and returns the new component ID", async (t) => {
+  const h = await harness(t);
+  const child = { id: "12:35", type: "TEXT", name: "CLAIM" };
+  const source = { id: "12:34", type: "GROUP", name: "Blue CLAIM", children: [child] };
+  const parent = { id: "12:1", children: [source] };
+  let undoCommits = 0;
+  const runtime = {
+    getNodeByIdAsync: async (id) => parent.children.find((node) => node.id === id),
+    createComponentFromNode(node) {
+      const component = { ...node, id: "12:36", type: "COMPONENT", parent };
+      parent.children.splice(parent.children.indexOf(node), 1, component);
+      return component;
+    },
+    commitUndo() { undoCommits += 1; },
+  };
+  const figma = await plugin(t, h, "convert-test", async (socket, message) => {
+    const result = await designEditConvertNodeToComponent(message.job, runtime);
+    socket.send(JSON.stringify({
+      type: "relay.request", requestId: `result-${message.requestId}`, action: "job.result",
+      payload: { requestId: message.requestId, resultToken: message.resultToken, result },
+    }));
+  });
+  const convert = (requestId, payload) => runCli(h, [
+    "figma-command", "--job-type", "FIGMA_CONVERT_NODE_TO_COMPONENT", "--session-id", "convert-test",
+    "--request-id", requestId, "--payload", JSON.stringify(payload),
+  ]);
+
+  for (const payload of [{ name: "Button" }, { nodeId: source.id, name: " " }]) {
+    const invalid = await convert("invalid-component", payload);
+    assert.equal(invalid.json.error.code, "INVALID_REQUEST");
+  }
+  assert.equal(figma.commands.length, 0);
+
+  const result = await convert("convert-component", { nodeId: source.id, name: "  Blue Button  " });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.result.sourceNodeId, source.id);
+  assert.equal(result.json.result.componentId, "12:36");
+  assert.equal(result.json.result.nodeType, "COMPONENT");
+  assert.equal(result.json.result.parentId, parent.id);
+  assert.equal(result.json.result.componentName, "Blue Button");
+  assert.deepEqual(parent.children.map(({ id, name, children }) => ({ id, name, children })), [
+    { id: "12:36", name: "Blue Button", children: [child] },
+  ]);
+
+  const replay = await convert("convert-component", { nodeId: source.id, name: "Blue Button" });
+  assert.deepEqual(replay.json.result, result.json.result);
+  assert.equal(figma.commands.length, 1);
+  assert.equal(undoCommits, 1);
+});
+
+test("CLI batch conversion preflights sources and reports completed conversions after a native failure", async (t) => {
+  const h = await harness(t);
+  const source = { id: "12:34", name: "Original", type: "GROUP" };
+  const unsupported = { id: "12:35", name: "Unsupported", type: "FRAME" };
+  const unattempted = { id: "12:36", name: "Unattempted", type: "FRAME" };
+  const parent = { id: "0:1", type: "PAGE", children: [source, unsupported, unattempted] };
+  for (const node of parent.children) node.parent = parent;
+  let undoCommits = 0;
+  let nextComponentId = 40;
+  let nativeFailureEnabled = true;
+  const runtime = {
+    getNodeByIdAsync: async (id) => parent.children.find((node) => node.id === id),
+    createComponentFromNode(node) {
+      if (nativeFailureEnabled && node === unsupported) throw new Error("Cannot create component from node");
+      const component = { ...node, id: "12:" + nextComponentId++, type: "COMPONENT" };
+      parent.children.splice(parent.children.indexOf(node), 1, component);
+      return component;
+    },
+    commitUndo() { undoCommits += 1; },
+  };
+  const figma = await plugin(t, h, "batch-convert", async (socket, message) => {
+    const result = await designEditConvertNodesToComponents(message.job, runtime);
+    socket.send(JSON.stringify({
+      type: "relay.request", requestId: `result-${message.requestId}`, action: "job.result",
+      payload: { requestId: message.requestId, resultToken: message.resultToken, result },
+    }));
+  });
+  const convert = (id, items) => runCli(h, [
+    "figma-command", "--job-type", "FIGMA_CONVERT_NODES_TO_COMPONENTS", "--session-id", "batch-convert",
+    "--request-id", id, "--payload", JSON.stringify({ items }),
+  ]);
+
+  const duplicate = await convert("batch-duplicate", [{ nodeId: source.id }, { nodeId: source.id }]);
+  assert.equal(duplicate.json.error.code, "INVALID_REQUEST");
+  assert.equal(figma.commands.length, 0);
+
+  const missing = await convert("batch-missing", [{ nodeId: source.id }, { nodeId: "12:99" }]);
+  assert.match(missing.json.error.message, /12:99/);
+  assert.equal(parent.children[0], source);
+  assert.equal(undoCommits, 0);
+
+  const items = [{ nodeId: source.id, name: "Updated" }, { nodeId: unsupported.id }, { nodeId: unattempted.id }];
+  const failed = await convert("batch-partial", items);
+  assert.equal(failed.json.error.code, "PLUGIN_FAILED");
+  const task = await runCli(h, ["task-status", "--task-id", "batch-partial"]);
+  assert.equal(task.json.result.status, "failed");
+  assert.equal(task.json.result.result.failedNodeId, unsupported.id);
+  assert.deepEqual(task.json.result.result.components, [{
+    sourceNodeId: source.id, componentId: "12:40", componentName: "Updated", nodeType: "COMPONENT", parentId: parent.id,
+  }]);
+  assert.equal(parent.children[2], unattempted);
+  const replay = await convert("batch-partial", items);
+  assert.equal(replay.json.error.code, "PLUGIN_FAILED");
+  assert.equal(figma.commands.length, 2);
+  assert.equal(undoCommits, 1);
+
+  nativeFailureEnabled = false;
+  const completed = await convert("batch-completed", items.slice(1));
+  assert.equal(completed.code, 0, completed.stderr);
+  assert.deepEqual(completed.json.result.summary, { requested: 2, converted: 2 });
+  assert.deepEqual(completed.json.result.components.map(({ componentName }) => componentName), ["Unsupported", "Unattempted"]);
+  assert.deepEqual(parent.children.map(({ id }) => id), ["12:40", "12:41", "12:42"]);
+  assert.equal(undoCommits, 2);
 });
 
 test("business commands accept the advertised --json flag without changing delivery", async (t) => {

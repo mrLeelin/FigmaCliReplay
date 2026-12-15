@@ -88,6 +88,21 @@ await handleFigmaHierarchyCleanupAnalyze(message);
     return;
   }
 
+  if (message.type === "FIGMA_CONVERT_NODE_TO_COMPONENT") {
+    await handleFigmaConvertNodeToComponent(message);
+    return;
+  }
+
+  if (message.type === "FIGMA_CONVERT_NODES_TO_COMPONENTS") {
+    await handleFigmaConvertNodesToComponents(message);
+    return;
+  }
+
+  if (message.type === "FIGMA_MANAGE_COMPONENT") {
+    await handleFigmaManageComponent(message);
+    return;
+  }
+
   if (message.type === "FIGMA_HIERARCHY_REORDER_CHILDREN") {
     await handleFigmaHierarchyReorderChildren(message);
     return;

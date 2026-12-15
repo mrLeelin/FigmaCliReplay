@@ -140,6 +140,31 @@ figma-relay figma-command --job-type FIGMA_INSPECT_NODES --session-id <sessionId
 
 将节点 ID 和 sessionId 替换为目标会话的实际值。`--job-type` 放操作名；Figma 的 `--payload-file` 只放该操作的业务参数，`sessionId` / `fileKey` 用命令行参数传入。帮助查询只展示示例，不执行示例。`--json` 用于帮助与目录，业务命令本身始终输出 JSON。退出码为 0 成功、1 连接或业务失败、2 用法错误；诊断写入 stderr。
 
+按节点 ID 原地转成 Component，并可在同一次操作里命名。
+
+```powershell
+figma-relay describe FIGMA_CONVERT_NODE_TO_COMPONENT --json
+$request = @{ nodeId = '33:465'; name = 'Button' } | ConvertTo-Json
+[System.IO.File]::WriteAllText((Join-Path $PWD 'request.json'), $request, [System.Text.UTF8Encoding]::new($false))
+figma-relay figma-command --job-type FIGMA_CONVERT_NODE_TO_COMPONENT --session-id <sessionId> --payload-file request.json
+```
+
+省略 `name` 时沿用源图层名。Figma 可能重新分配节点 ID，后续操作使用返回的 `componentId`。
+
+批量原地转换使用 `FIGMA_CONVERT_NODES_TO_COMPONENTS`。`items` 包含 1 到 50 个 `{ nodeId, name? }`，每个节点独立生成一个组件。Relay 先查验所有来源，再依次转换。若 Figma 中途报错，用原 `--request-id` 查询 `task-status` 中的 `components`，确认已完成的节点后再处理剩余项。
+
+管理组件实例和属性使用 `FIGMA_MANAGE_COMPONENT`，payload 提供 `nodeId` 和 `action`。
+
+| 目的 | `action` 示例 |
+| --- | --- |
+| 交换实例的主组件 | `{"op":"swapInstance","componentId":"33:466"}` |
+| 分离实例 | `{"op":"detachInstance"}` |
+| 清除实例覆盖 | `{"op":"resetInstanceOverrides"}` |
+| 新增布尔属性定义 | `{"op":"addComponentProperty","name":"Show Icon","definition":{"type":"BOOLEAN","defaultValue":true}}` |
+| 删除属性定义 | `{"op":"removeComponentProperty","propertyKey":"Show Icon#33:467"}` |
+
+属性定义支持 `BOOLEAN`、`TEXT` 和 `INSTANCE_SWAP`。实例交换属性的默认值传目标组件 ID。删除时使用新增命令或 `FIGMA_INSPECT_NODES` 返回的完整属性键。分离后用返回的 `frameId` 引用新 Frame。
+
 Unity 项目管理控制支持 `unity.projects.list/add/select/remove`、`unity.bridge.install`、`unity.gateway.get`。添加传 `path`，选择、移除、安装和发现必须传显式 `id`，不自动使用最近选择的项目。CLI 和插件使用同一注册表与安装逻辑；旧 `/unity-projects` HTTP 入口返回 410。示例：
 
 ```powershell
