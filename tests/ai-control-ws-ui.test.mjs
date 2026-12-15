@@ -49,9 +49,9 @@ test('Prefab subscription filters stale identities and never resubmits an uncert
   const finished = [];
   const context = vm.createContext({
     prefabImportTaskId: 'task', prefabImportSubscriptionId: '',
-    setPrefabImportStatus() {}, appendLog() {},
+    setPrefabImportStatus() {}, hideImportProgress() {}, appendLog() {},
     renderPrefabImportTaskStatus: value => applied.push(value),
-    finishPrefabImport: value => finished.push(value),
+    finishPrefabImport: () => finished.push('finished'),
     sendRelaySocketRequest: async (action, payload, token, timeout, id) => {
       assert.equal(action, 'prefab.import.subscribe');
       assert.equal(payload.taskId, 'task');
@@ -70,7 +70,7 @@ test('Prefab subscription filters stale identities and never resubmits an uncert
   assert.equal(applied.length, 1);
   assert.equal(finished.length, 0);
   context.handlePrefabImportEvent({subscriptionId, taskId: 'task', result: {status: 'completed'}});
-  assert.deepEqual(finished, [true]);
+  assert.deepEqual(finished, ['finished']);
   assert.doesNotMatch(source('startPrefabImportToFigma'), /fetch\(|fetchWithTimeout\(/);
   assert.doesNotMatch(source('subscribePrefabImportTask'), /setTimeout|fetch|prefab\.import\.start/);
 });

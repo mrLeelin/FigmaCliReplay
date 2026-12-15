@@ -1797,7 +1797,7 @@
         <span id="psdImportProgressStage" role="status" aria-live="polite">准备导入…</span>
         <strong class="psd-import-progress-percent" id="psdImportProgressPercent">0%</strong>
       </div>
-      <div class="progress running" id="psdImportProgressTrack" role="progressbar" aria-label="PSD 总体导入进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="psdImportProgressBar"></div></div>
+      <div class="progress running" id="psdImportProgressTrack" role="progressbar" aria-label="总体导入进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="psdImportProgressBar"></div></div>
       <p class="psd-import-progress-hint">进度随导入阶段更新，大文件解析可能需要一些时间。</p>
     </section>
   </div>
@@ -1812,7 +1812,7 @@
         <span class="mini-psd-progress-stage" id="miniPsdProgressStage" role="status">正在导入 PSD…</span>
         <strong class="mini-psd-progress-percent" id="miniPsdProgressPercent">0%</strong>
       </div>
-      <div class="progress running" id="miniPsdProgressTrack" role="progressbar" aria-label="PSD 总体导入进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="miniPsdProgressBar"></div></div>
+      <div class="progress running" id="miniPsdProgressTrack" role="progressbar" aria-label="总体导入进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="miniPsdProgressBar"></div></div>
     </div>
     <button class="secondary plugin-restore-btn" id="pluginRestoreBtn" type="button" title="还原插件窗口">还原</button>
   </div>
@@ -2383,6 +2383,7 @@
     const aiPromptPsdDropZone = document.getElementById("aiPromptPsdDropZone");
     const psdWindowDropOverlay = document.getElementById("psdWindowDropOverlay");
     const psdImportProgressOverlay = document.getElementById("psdImportProgressOverlay");
+    const psdImportProgressTitle = document.getElementById("psdImportProgressTitle");
     const psdImportProgressFile = document.getElementById("psdImportProgressFile");
     const psdImportProgressStage = document.getElementById("psdImportProgressStage");
     const psdImportProgressPercent = document.getElementById("psdImportProgressPercent");
@@ -2438,8 +2439,6 @@
     const prefabImportNestedComponentModeSelect = document.getElementById("prefabImportNestedComponentModeSelect");
     const prefabImportPrefabBox = document.getElementById("prefabImportPrefabBox");
     const prefabImportBtn = document.getElementById("prefabImportBtn");
-    const prefabImportProgressBar = document.getElementById("prefabImportProgressBar");
-    const prefabImportProgressTrack = prefabImportProgressBar ? prefabImportProgressBar.parentElement : null;
     const prefabImportStatusEl = document.getElementById("prefab-import-status");
     const settingsTabBtn = document.getElementById("settingsTabBtn");
     const releaseVersionEl = document.getElementById("guiReleaseVersion");
@@ -2728,10 +2727,6 @@
     let prefabImportBusy = false;
     let prefabImportTaskId = "";
     let prefabImportSubscriptionId = "";
-    let prefabImportSmoothTimer = null;
-    let prefabImportDisplayedPercent = 0;
-    let prefabImportTargetPercent = 0;
-    let prefabImportStageCapPercent = 99;
 
     // BEGIN_UI_LOGGER
     class UiOperationScope {
@@ -4255,7 +4250,15 @@
       var total = Math.max(1, Number(context.total) || 1);
       var index = Math.max(1, Math.min(total, Number(context.index) || 1));
       var filePercent = Math.max(0, Math.min(100, Number(percent) || 0));
-      var overall = Math.round(((index - 1) * 100 + filePercent) / total);
+      var overall = ((index - 1) * 100 + filePercent) / total;
+      showImportProgress(overall, stage, "[" + index + "/" + total + "] " + (context.fileName || "PSD 文件"), "PSD");
+    }
+
+    function showImportProgress(percent, stage, fileLabel, format) {
+      var overall = Math.round(Math.max(0, Math.min(100, Number(percent) || 0)));
+      if (format) psdImportProgressTitle.textContent = "正在导入 " + format;
+      if (fileLabel !== undefined) psdImportProgressFile.textContent = fileLabel;
+      psdImportProgressStage.textContent = stage || "正在导入…";
       if (psdImportProgressOverlay.hidden) {
         psdImportProgressPreviousFocus = document.activeElement;
         psdImportProgressBackground = Array.from(document.querySelectorAll(".shell, .app-dock, .plugin-resize-handle")).map(function (element) {
@@ -4267,8 +4270,6 @@
         if (!document.body.classList.contains("is-minimized")) psdImportProgressOverlay.focus();
       }
       setAiPromptPsdDropDragging(false);
-      psdImportProgressFile.textContent = "[" + index + "/" + total + "] " + (context.fileName || "PSD 文件");
-      psdImportProgressStage.textContent = stage || "正在导入…";
       psdImportProgressPercent.textContent = overall + "%";
       psdImportProgressBar.style.width = overall + "%";
       psdImportProgressTrack.setAttribute("aria-valuenow", String(overall));
@@ -4281,7 +4282,7 @@
       miniPsdProgressTrack.setAttribute("aria-valuenow", String(overall));
     }
 
-    function hidePsdImportProgress() {
+    function hideImportProgress() {
       psdImportProgressOverlay.hidden = true;
       miniPsdProgress.hidden = true;
       pluginMiniBar.classList.remove("has-psd-progress");
@@ -4293,7 +4294,7 @@
       psdImportProgressPreviousFocus = null;
     }
 
-    function setPsdImportProgressMessage(message) {
+    function setImportProgressMessage(message) {
       if (!psdImportProgressOverlay.hidden) {
         psdImportProgressStage.textContent = message;
         miniPsdProgressStage.textContent = message;
@@ -4302,7 +4303,7 @@
     }
 
     function setAiPromptPsdDropDragging(active) {
-      active = active && !psdImportBusy && !psdImportQueueActive;
+      active = active && !psdImportBusy && !psdImportQueueActive && !prefabImportBusy;
       if (pluginMiniBar) pluginMiniBar.classList.toggle("is-file-dragging", !!active);
       if (aiPromptPsdDropZone) aiPromptPsdDropZone.classList.toggle("dragging", !!active);
       if (psdWindowDropOverlay) {
@@ -4419,19 +4420,8 @@
         appendLog("Prefab 导入失败：拖入的文件不是 .prefab。", true);
         return;
       }
-      setPrefabImportStatus("正在解析拖入 Prefab：" + prefabFiles.map(function (file) { return file.name || ""; }).join(", "));
       appendLog("Prefab 拖入：" + prefabFiles.map(function (file) { return file.name || ""; }).join(", "));
-      readDroppedPrefabFiles(prefabFiles)
-        .then(resolveDroppedPrefabPaths)
-        .then(function (prefabPaths) {
-          setUnityPrefabPath(prefabPaths[0], prefabPaths);
-          return startPrefabImportToFigma(prefabPaths, { source: "drop" });
-        })
-        .catch(function (error) {
-          var message = error && error.message ? error.message : String(error);
-          setPrefabImportStatus("Prefab 拖入导入失败：" + message);
-          appendLog("Prefab 拖入导入失败：" + message, true);
-        });
+      return startPrefabImportToFigma(null, { droppedFiles: prefabFiles });
     }
 
     async function readDroppedPrefabFiles(files) {
@@ -4501,6 +4491,10 @@
       }
       if (invalidFiles.length > 0) {
         appendLog("已忽略非 PSD 文件：" + invalidFiles.map(function (file) { return file.name || "unknown"; }).join(", "), true);
+      }
+      if (prefabImportBusy) {
+        appendLog("正在导入 Prefab，请等待完成后再拖入 PSD。", true);
+        return;
       }
       if (psdImportQueueActive || psdImportBusy) {
         setAiPromptStatus("已有 PSD 导入队列正在执行，请等待完成后再拖入。");
@@ -4586,7 +4580,7 @@
         setAiPromptStatus(status + formatPsdImportWarnings(warnings));
       } finally {
         psdImportQueueActive = false;
-        hidePsdImportProgress();
+        hideImportProgress();
       }
     }
 
@@ -4650,7 +4644,7 @@
       } catch (error) {
         if (submissionStarted && error && error.relayTransportFailure && error.relayRequestSent !== false && psdImportTaskId) {
           setAiPromptStatus("PSD 提交结果待核对，请勿重复提交；任务：" + psdImportTaskId + "；重连后查询原任务。");
-          setPsdImportProgressMessage("等待 Relay 重连，正在核对原任务…");
+          setImportProgressMessage("等待 Relay 重连，正在核对原任务…");
           var pendingCompletion = waitForPsdImportTaskCompletion();
           if (relaySocketRegistered) pollPsdImportTaskStatus();
           return await pendingCompletion;
@@ -4660,7 +4654,7 @@
         finishPsdImportTaskPromise(error);
         throw error;
       } finally {
-        if (!psdImportQueueActive) hidePsdImportProgress();
+        if (!psdImportQueueActive) hideImportProgress();
       }
     }
 
@@ -4788,7 +4782,7 @@
       } catch (error) {
         if (psdImportSubscriptionId !== subscriptionId) return;
         setAiPromptStatus("PSD 状态待核对，请勿重复提交；任务：" + psdImportTaskId + "；" + (error.message || error));
-        setPsdImportProgressMessage("状态待核对：" + psdImportTaskId + "；" + (error.message || error));
+        setImportProgressMessage("状态待核对：" + psdImportTaskId + "；" + (error.message || error));
       }
     }
 
@@ -4796,7 +4790,7 @@
       if (message.subscriptionId !== psdImportSubscriptionId || message.taskId !== psdImportTaskId) return;
       if (message.error) {
         setAiPromptStatus("PSD 状态待核对，请勿重复提交；任务：" + psdImportTaskId + "；" + message.error);
-        setPsdImportProgressMessage("状态待核对：" + psdImportTaskId + "；" + message.error);
+        setImportProgressMessage("状态待核对：" + psdImportTaskId + "；" + message.error);
         return;
       }
       var data = message.result;
@@ -4881,12 +4875,12 @@
         cancel_requested: "正在取消…"
       };
       if (PSD_PREVIEW_TERMINAL_STATUSES.has(task.status)) {
-        hidePsdImportProgress();
+        hideImportProgress();
       } else {
         updatePsdImportProgress(5 + Math.max(0, Math.min(100, percent)) * 0.95,
           stageLabels[stage] || "正在处理 PSD…");
         if (!psdImportQueueActive && ["completed", "error", "cancelled", "baseline-adopted"].indexOf(task.status) >= 0) {
-          hidePsdImportProgress();
+          hideImportProgress();
         }
       }
       var context = formatPsdImportContext(psdImportCurrentContext || { fileName: task.fileName || "", index: 1, total: 1 });
@@ -6572,7 +6566,9 @@
       socket.onclose = function () {
         if (relaySocket !== socket) return;
         relaySocketRegistered = false;
-        if (psdImportBusy && psdImportTaskId) setPsdImportProgressMessage("Relay 连接已断开，等待重连后继续查询进度…");
+        if ((psdImportBusy && psdImportTaskId) || (prefabImportBusy && prefabImportTaskId)) {
+          setImportProgressMessage("Relay 连接已断开，等待重连后继续查询进度…");
+        }
         resetUnityForRelayDisconnect(false);
         setAiBadge(false);
         setAiStatus("正在重连本地 Relay。若持续未连接，请运行安装目录中的 start_relay.bat 查看启动结果。");
@@ -7932,12 +7928,29 @@
 
     async function startPrefabImportToFigma(prefabPathsOverride, options) {
       if (prefabImportBusy) return;
+      if (psdImportQueueActive || psdImportBusy) {
+        appendLog("正在导入 PSD，请等待完成后再拖入 Prefab。", true);
+        return;
+      }
+      prefabImportBusy = true;
+      refreshPrefabImportControls();
       try {
-        var isDroppedPrefab = options && options.source === "drop";
-        if (!unityConnected && !isDroppedPrefab) throw new Error("请先连接 Unity 网关。");
-        var prefabPaths = prefabPathsOverride && prefabPathsOverride.length
-          ? normalizeUnityPrefabPaths(prefabPathsOverride)
-          : await fetchUnitySelectedPrefabPaths();
+        var droppedFiles = options && options.droppedFiles;
+        var prefabPaths;
+        if (droppedFiles) {
+          var fileLabel = droppedFiles.length === 1 ? droppedFiles[0].name : droppedFiles.length + " 个 Prefab";
+          showImportProgress(0, "读取 Prefab 文件…", fileLabel, "Prefab");
+          var files = await readDroppedPrefabFiles(droppedFiles);
+          setImportProgressMessage("在 Unity 工程中查找 Prefab…");
+          prefabPaths = await resolveDroppedPrefabPaths(files);
+          setUnityPrefabPath(prefabPaths[0], prefabPaths);
+        } else {
+          if (!unityConnected) throw new Error("请先连接 Unity 网关。");
+          showImportProgress(0, "读取 Unity 中选中的 Prefab…", "Unity Prefab", "Prefab");
+          prefabPaths = prefabPathsOverride && prefabPathsOverride.length
+            ? normalizeUnityPrefabPaths(prefabPathsOverride)
+            : await fetchUnitySelectedPrefabPaths();
+        }
         var invalid = prefabPaths.find(function (path) { return !/\.prefab$/i.test(path); });
         if (invalid) throw new Error("当前选择包含非 Prefab：" + invalid);
         if (!selectedUnityProject || !selectedUnityProject.path) {
@@ -7948,6 +7961,7 @@
         var canvasByPrefabPath = {};
         if (unityConnected) {
           try {
+            setImportProgressMessage("读取 Prefab 画布尺寸…");
             canvasByPrefabPath = await fetchPrefabImportCanvasByPath(prefabPaths);
           } catch (canvasError) {
             appendLog("Prefab Canvas 自动尺寸读取失败，使用 auto；全屏 stretch Prefab 可能出现尺寸偏差：" + (canvasError.message || canvasError), true);
@@ -7959,10 +7973,8 @@
           }
         });
 
-        prefabImportBusy = true;
-        startPrefabImportProgressAnimation(2);
+        setImportProgressMessage("正在创建 Prefab 导入任务…");
         setPrefabImportStatus("正在创建导入任务...");
-        refreshPrefabImportControls();
         prefabImportTaskId = "prefab-" + Date.now() + "-" + Math.random().toString(16).slice(2);
         var data = await sendRelaySocketRequest("prefab.import.start", {
             clientRequestId: prefabImportTaskId,
@@ -7982,15 +7994,17 @@
         appendLog("Prefab 导入任务已创建：" + prefabImportTaskId + "，Prefab 数=" + (data.prefabCount || prefabPaths.length));
         subscribePrefabImportTask();
       } catch (error) {
-        if (prefabImportTaskId && error.relayTransportFailure) {
+        if (prefabImportTaskId && error && error.relayTransportFailure && error.relayRequestSent !== false) {
+          setImportProgressMessage("Prefab 提交结果待核对…");
           setPrefabImportStatus("提交结果待核对，请勿重复导入。任务：" + prefabImportTaskId);
           appendLog("Prefab 提交连接中断，保留任务标识并等待重连核对：" + prefabImportTaskId, true);
           if (relaySocketRegistered) subscribePrefabImportTask();
           return;
         }
-        finishPrefabImport(false);
-        setPrefabImportStatus("导入启动失败：" + (error.message || error));
-        appendLog("Prefab 导入启动失败：" + (error.message || error), true);
+        finishPrefabImport();
+        var message = error && error.message ? error.message : String(error);
+        setPrefabImportStatus("导入启动失败：" + message);
+        appendLog("Prefab 导入启动失败：" + message, true);
       }
     }
 
@@ -8002,6 +8016,11 @@
         await sendRelaySocketRequest("prefab.import.subscribe", { taskId: prefabImportTaskId }, "", 10000, subscriptionId);
       } catch (error) {
         if (prefabImportSubscriptionId !== subscriptionId) return;
+        if (error.relayTransportFailure === false) {
+          hideImportProgress();
+        } else {
+          setImportProgressMessage("等待重连后核对 Prefab 导入状态…");
+        }
         setPrefabImportStatus("导入订阅失败，任务可能仍在运行；重连后核对：" + (error.message || error));
       }
     }
@@ -8009,6 +8028,7 @@
     function handlePrefabImportEvent(message) {
       if (message.subscriptionId !== prefabImportSubscriptionId || message.taskId !== prefabImportTaskId) return;
       if (message.error) {
+        hideImportProgress();
         setPrefabImportStatus("导入状态无法核对，请勿重复提交：" + message.error);
         return;
       }
@@ -8016,7 +8036,7 @@
       if (data && typeof data === "object") {
         renderPrefabImportTaskStatus(data);
         if (data.status === "completed") {
-          finishPrefabImport(true);
+          finishPrefabImport();
           return;
         }
         if (data.status === "error") {
@@ -8026,14 +8046,31 @@
             .map(function (line) { return line.trim(); })
             .filter(Boolean);
           appendLog("Prefab 导入失败：" + errorLines[errorLines.length - 1], true);
-          finishPrefabImport(false);
+          finishPrefabImport();
           return;
         }
       }
     }
 
     function renderPrefabImportTaskStatus(data) {
-      updatePrefabImportProgressFromServer(data.percent || 0, data.status || "");
+      var [stage, prefabName] = String(data.stage || "").split(":", 2);
+      var stageLabel = {
+        prepare: "准备导入 Prefab…",
+        export: "解析 Prefab 资源…",
+        "unity-truth": "读取 Unity 中的 Prefab 布局…",
+        "unity-compare": "校验 Prefab 布局…",
+        plan: "生成 Figma 写入计划…",
+        write: "正在写入 Figma…",
+        done: "当前 Prefab 导入完成",
+        failed: "当前 Prefab 导入失败",
+        completed: "Prefab 导入完成",
+        completed_with_errors: "Prefab 导入结束，部分失败",
+        error: "Prefab 导入失败"
+      }[stage] || "等待 Relay 处理 Prefab…";
+      var fileLabel = prefabName && data.total > 1
+        ? "[" + data.currentIndex + "/" + data.total + "] " + prefabName
+        : undefined;
+      showImportProgress(data.percent, stageLabel, fileLabel, "Prefab");
       var logs = Array.isArray(data.logs) ? data.logs.slice(-8) : [];
       var errors = Array.isArray(data.errors) ? data.errors : [];
       var lines = [
@@ -8055,73 +8092,16 @@
       setPrefabImportStatus(lines.join("\n"));
     }
 
-    function setPrefabImportProgress(percent) {
-      var value = Math.max(0, Math.min(100, Number(percent || 0)));
-      prefabImportDisplayedPercent = value;
-      prefabImportTargetPercent = Math.max(prefabImportTargetPercent, value);
-      if (prefabImportProgressBar) prefabImportProgressBar.style.width = value + "%";
-    }
-
-    function startPrefabImportProgressAnimation(initialPercent) {
-      stopPrefabImportProgressAnimation(false);
-      prefabImportDisplayedPercent = 0;
-      prefabImportTargetPercent = Math.max(0, Math.min(100, Number(initialPercent || 0)));
-      prefabImportStageCapPercent = 12;
-      if (prefabImportProgressTrack) prefabImportProgressTrack.classList.add("running");
-      setPrefabImportProgress(prefabImportTargetPercent);
-      prefabImportSmoothTimer = setInterval(tickPrefabImportSmoothProgress, 220);
-    }
-
-    function updatePrefabImportProgressFromServer(serverPercent, status) {
-      var value = Math.max(0, Math.min(100, Number(serverPercent || 0)));
-      prefabImportTargetPercent = Math.max(prefabImportTargetPercent, value);
-      prefabImportStageCapPercent = resolvePrefabImportStageCap(value, status);
-      if (value >= 100 || status === "completed" || status === "error") {
-        setPrefabImportProgress(value);
-        return;
-      }
-      if (!prefabImportSmoothTimer) {
-        if (prefabImportProgressTrack) prefabImportProgressTrack.classList.add("running");
-        prefabImportSmoothTimer = setInterval(tickPrefabImportSmoothProgress, 220);
-      }
-    }
-
-    function resolvePrefabImportStageCap(serverPercent, status) {
-      if (status === "completed") return 100;
-      if (status === "error") return Math.max(prefabImportDisplayedPercent, serverPercent);
-      if (serverPercent < 5) return 12;
-      if (serverPercent < 35) return 34;
-      if (serverPercent < 60) return 59;
-      if (serverPercent < 99) return 96;
-      return 99;
-    }
-
-    function tickPrefabImportSmoothProgress() {
-      if (!prefabImportBusy) return;
-      var cap = Math.max(prefabImportTargetPercent, prefabImportStageCapPercent);
-      var next = prefabImportDisplayedPercent + Math.max(0.12, (cap - prefabImportDisplayedPercent) * 0.035);
-      if (next > cap) next = cap;
-      if (next > prefabImportDisplayedPercent) {
-        setPrefabImportProgress(next);
-      }
-    }
-
-    function stopPrefabImportProgressAnimation(clearRunning) {
-      clearInterval(prefabImportSmoothTimer);
-      prefabImportSmoothTimer = null;
-      if (clearRunning && prefabImportProgressTrack) prefabImportProgressTrack.classList.remove("running");
-    }
-
-    function finishPrefabImport(success) {
+    function finishPrefabImport() {
       if (prefabImportSubscriptionId) {
         prefabImportSubscriptionId = "";
         sendRelaySocketRequest("prefab.import.unsubscribe", {}, "", 3000).catch(function (error) {
           appendLog("Prefab 订阅释放失败：" + (error.message || error), true);
         });
       }
+      prefabImportTaskId = "";
       prefabImportBusy = false;
-      if (success) setPrefabImportProgress(100);
-      stopPrefabImportProgressAnimation(true);
+      hideImportProgress();
       refreshPrefabImportControls();
     }
 

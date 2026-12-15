@@ -30,13 +30,14 @@ function harness(overrides = {}) {
   background[1].inert = true;
   const priorFocus = element();
   const sandbox = vm.createContext({
-    psdImportProgressOverlay: element(), psdImportProgressFile: element(),
+    psdImportProgressOverlay: element(), psdImportProgressTitle: element(), psdImportProgressFile: element(),
     psdImportProgressStage: element(), psdImportProgressPercent: element(),
     psdImportProgressTrack: element(), psdImportProgressBar: element(),
     pluginMiniBar: element(), miniPsdProgress: element(), miniPsdProgressStage: element(),
     miniPsdProgressPercent: element(), miniPsdProgressTrack: element(), miniPsdProgressBar: element(),
     psdImportProgressBackground: [], psdImportProgressPreviousFocus: null,
     psdImportBusy: false, psdImportQueueActive: false, psdImportCurrentContext: null,
+    prefabImportBusy: false,
     aiPromptPsdDragDepth: 0, aiPromptTemplateSelect: {},
     ...Object.fromEntries(["PSD_IMPORT_MAX_FILE_BYTES", "PSD_IMPORT_INLINE_MAX_FILE_BYTES", "PSD_IMPORT_CHUNK_BYTES"].map(name => [
       name, vm.runInNewContext(ui.match(new RegExp(`const ${name} = ([^;]+);`))[1]),
@@ -55,7 +56,7 @@ function harness(overrides = {}) {
     ...overrides,
   });
   vm.runInContext([
-    "updatePsdImportProgress", "hidePsdImportProgress", "setPsdImportProgressMessage",
+    "updatePsdImportProgress", "showImportProgress", "hideImportProgress", "setImportProgressMessage",
     "setAiPromptPsdDropDragging", "startPsdImportQueue", "renderPsdImportTaskStatus",
     "getPsdImportWarnings", "formatPsdImportWarnings",
     "isAiPromptPsdDropAvailable", "isFileDragEvent", "handleAiPromptPsdWindowDragEnter",
@@ -64,6 +65,117 @@ function harness(overrides = {}) {
   ].map(functionSource).join("\n"), sandbox);
   return { sandbox, background, priorFocus };
 }
+
+function prefabDropHarness(overrides = {}) {
+  const { sandbox: s } = harness({
+    selectedUnityProject: { id: "project", path: "C:/UnityProject" },
+    unityConnected: false, prefabImportTaskId: "", prefabImportSubscriptionId: "",
+    prefabImportComponentModeSelect: null, prefabImportNestedComponentModeSelect: null,
+    normalizeUnityPrefabPaths: paths => paths,
+    setUnityPrefabPath() {}, refreshPrefabImportControls() {},
+    getPrefabImportFigmaKey: () => "file", buildPrefabImportFigmaUrl: () => "https://www.figma.com/design/file",
+    setPrefabImportStatus(message) { s.prefabStatus = message; },
+    ...overrides,
+  });
+  vm.runInContext([
+    "handleDroppedFiles", "handlePrefabDroppedFiles", "readDroppedPrefabFiles", "readDroppedTextFile",
+    "resolveDroppedPrefabPaths", "startPrefabImportToFigma", "subscribePrefabImportTask",
+    "handlePrefabImportEvent", "renderPrefabImportTaskStatus", "finishPrefabImport",
+  ].map(functionSource).join("\n"), s);
+  return s;
+}
+
+function dropPrefab(s, text) {
+  s.handleAiPromptPsdWindowDrop({
+    preventDefault() {},
+    dataTransfer: { types: ["Files"], files: [{ name: "Panel.prefab", text }] },
+  });
+}
+
+test("dropping a Prefab shows progress during file reading and follows the Relay task in both window sizes", async () => {
+  const actions = [];
+  const s = prefabDropHarness({
+    relaySocketRegistered: true,
+    sendRelaySocketRequest: async (action) => {
+      actions.push(action);
+      if (action === "prefab.resolve-dropped") return { prefabPaths: ["Assets/Panel.prefab"] };
+      if (action === "prefab.import.start") return { taskId: "task" };
+      return { ok: true };
+    },
+  });
+  s.document.body.classList.add("is-minimized");
+  let finishReading;
+  dropPrefab(s, () => new Promise(resolve => { finishReading = resolve; }));
+  assert.equal(s.psdImportProgressOverlay.hidden, false, "progress must open before the file has been read");
+  assert.equal(s.psdImportProgressOverlay.focused, undefined, "the hidden overlay must not take focus");
+  assert.equal(s.miniPsdProgress.hidden, false);
+  assert.match(s.psdImportProgressTitle.textContent, /Prefab/);
+  assert.match(s.miniPsdProgress.title, /Panel\.prefab/);
+  assert.match(s.miniPsdProgressStage.textContent, /读取/);
+  dropPrefab(s, () => assert.fail("a second drop must not start a competing import"));
+  finishReading("%YAML 1.1");
+  await new Promise(setImmediate);
+  assert.deepEqual(actions, ["prefab.resolve-dropped", "prefab.import.start", "prefab.import.subscribe"]);
+
+  const event = { taskId: "task", subscriptionId: s.prefabImportSubscriptionId };
+  s.handlePrefabImportEvent({
+    ...event, result: { status: "running", stage: "write:Panel", percent: 60, currentIndex: 1, total: 1 },
+  });
+  assert.match(s.psdImportProgressStage.textContent, /写入 Figma/);
+  assert.equal(s.miniPsdProgressStage.textContent, s.psdImportProgressStage.textContent);
+  assert.equal(s.miniPsdProgressPercent.textContent, s.psdImportProgressPercent.textContent);
+  assert.equal(s.miniPsdProgressPercent.textContent, "60%");
+
+  s.handlePrefabImportEvent({ ...event, result: { status: "completed", stage: "completed", percent: 100 } });
+  assert.equal(s.psdImportProgressOverlay.hidden, true);
+  assert.equal(s.miniPsdProgress.hidden, true);
+  assert.equal(s.prefabImportBusy, false);
+  assert.equal(actions.at(-1), "prefab.import.unsubscribe");
+});
+
+test("a Prefab import that was never submitted releases the progress UI", async () => {
+  const error = Object.assign(new Error("offline"), { relayTransportFailure: true, relayRequestSent: false });
+  const s = prefabDropHarness({
+    relaySocketRegistered: false,
+    sendRelaySocketRequest: async (action) => {
+      if (action === "prefab.resolve-dropped") return { prefabPaths: ["Assets/Panel.prefab"] };
+      assert.equal(action, "prefab.import.start");
+      throw error;
+    },
+  });
+  dropPrefab(s, async () => "%YAML 1.1");
+  assert.equal(s.psdImportProgressOverlay.hidden, false);
+  await new Promise(setImmediate);
+  assert.equal(s.psdImportProgressOverlay.hidden, true);
+  assert.equal(s.miniPsdProgress.hidden, true);
+  assert.equal(s.prefabImportBusy, false);
+  assert.match(s.prefabStatus, /offline/);
+});
+
+test("a rejected Prefab status lookup closes the overlay while keeping the original task for reconciliation", async () => {
+  const submissions = [];
+  const s = prefabDropHarness({
+    relaySocketRegistered: true,
+    sendRelaySocketRequest: async (action, payload) => {
+      if (action === "prefab.resolve-dropped") return { prefabPaths: ["Assets/Panel.prefab"] };
+      if (action === "prefab.import.start") {
+        submissions.push(payload.clientRequestId);
+        throw Object.assign(new Error("submit response lost"), { relayTransportFailure: true });
+      }
+      assert.equal(action, "prefab.import.subscribe");
+      assert.equal(payload.taskId, submissions[0]);
+      throw Object.assign(new Error("Unknown or expired import task"), { relayTransportFailure: false });
+    },
+  });
+  dropPrefab(s, async () => "%YAML 1.1");
+  await new Promise(setImmediate);
+  assert.equal(s.psdImportProgressOverlay.hidden, true);
+  assert.equal(s.miniPsdProgress.hidden, true);
+  assert.equal(s.prefabImportBusy, true);
+  assert.equal(s.prefabImportTaskId, submissions[0]);
+  dropPrefab(s, () => assert.fail("an uncertain import must not be resubmitted"));
+  assert.equal(submissions.length, 1);
+});
 
 test("minimized file hover highlights the bar without flickering across child elements", () => {
   const { sandbox: s } = harness();
@@ -120,7 +232,7 @@ test("opening blocks background interaction; closing restores prior inert state 
   assert.equal(s.psdImportProgressOverlay.focused, true);
   assert.ok(background.every((item) => item.inert));
   s.updatePsdImportProgress(55, "导入 Figma");
-  s.hidePsdImportProgress();
+  s.hideImportProgress();
   assert.equal(s.psdImportProgressOverlay.hidden, true);
   assert.equal(background[0].inert, false);
   assert.equal(background[1].inert, true);
@@ -153,10 +265,10 @@ test("minimized import shows the same batch progress and keeps restore controls 
   assert.match(s.miniPsdProgress.title, /\[2\/3\] 任务.psd/);
   assert.equal(s.psdImportProgressOverlay.focused, undefined);
   assert.equal(s.pluginMiniBar.inert, false);
-  s.setPsdImportProgressMessage("等待 Relay 重连…");
+  s.setImportProgressMessage("等待 Relay 重连…");
   assert.equal(s.miniPsdProgressStage.textContent, "等待 Relay 重连…");
   assert.equal(s.miniPsdProgressPercent.textContent, "50%");
-  s.hidePsdImportProgress();
+  s.hideImportProgress();
   assert.equal(s.miniPsdProgress.hidden, true);
 });
 
@@ -238,7 +350,7 @@ test("standalone completion, failure and cancellation all release the overlay", 
 test("disconnect message retains known progress while waiting for reconnection", () => {
   const { sandbox: s } = harness();
   s.updatePsdImportProgress(55, "导入图层");
-  s.setPsdImportProgressMessage("Relay 连接已断开，等待重连后继续查询进度…");
+  s.setImportProgressMessage("Relay 连接已断开，等待重连后继续查询进度…");
   assert.equal(s.psdImportProgressPercent.textContent, "55%");
   assert.equal(s.psdImportProgressOverlay.hidden, false);
   assert.match(s.psdImportProgressStage.textContent, /等待重连/);
