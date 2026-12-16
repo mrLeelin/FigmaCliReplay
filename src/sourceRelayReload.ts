@@ -1,3 +1,5 @@
+import { watch, type FSWatcher } from "node:fs";
+import path from "node:path";
 import { readRelayBuild, type RelayBuild } from "../scripts/relay_build_stamp.mjs";
 import { compareVersions } from "../scripts/update_common.mjs";
 import type { RelayLogger } from "./logging/relayLogger.js";
@@ -27,11 +29,18 @@ export function createSourceRelayReload(options: {
   let operation: ReturnType<RelayLogger["startOperation"]> | undefined;
   let switching = false;
 
-  function pluginOpened(sessionId: string) {
+  function checkBuild(trigger: "plugin" | "watch" | "poll", sessionId?: string) {
     if (!supervised() || operation || switching) return;
-    const check = logger.startOperation("relay.source-reload", "检查本地 Relay 构建", { data: { sessionId, version } });
+    let build: RelayBuild | undefined;
     try {
-      const build = readBuild();
+      build = readBuild();
+    } catch (error) {
+      logger.error("无法读取构建标记，保留当前 Relay", error);
+      return;
+    }
+    if (trigger !== "plugin" && (!build || build.id === runningId)) return;
+    const check = logger.startOperation("relay.source-reload", "检查本地 Relay 构建", { data: { trigger, sessionId, version } });
+    try {
       const order = build ? compareVersions(build.version, version) : -1;
       check.step("compare", "比对运行构建与磁盘构建", { version, candidateVersion: build?.version });
       if (!build || build.id === runningId || order < 0 || (order === 0 && !runningId)) {
@@ -81,10 +90,32 @@ export function createSourceRelayReload(options: {
     }
   }
 
+  let watcher: FSWatcher | undefined;
+  let poll: NodeJS.Timeout | undefined;
+  if (supervised()) {
+    // 标记文件通过原子替换发布。监听目录，避免替换后仍监听旧文件。
+    const watchFailed = (error: unknown) => {
+      watcher?.close();
+      watcher = undefined;
+      logger.error("监听构建目录失败，继续定时检查", error);
+    };
+    try {
+      watcher = watch(path.join(root, "dist"), { persistent: false }, (_, name) => {
+        if (!name || name === "relay-build.json") checkBuild("watch");
+      });
+      watcher.on("error", watchFailed);
+    } catch (error) {
+      watchFailed(error);
+    }
+    poll = setInterval(() => checkBuild("poll"), 10_000).unref();
+  }
+
   return {
-    pluginOpened,
+    pluginOpened: (sessionId: string) => checkBuild("plugin", sessionId),
     stop() {
       switching = true;
+      watcher?.close();
+      clearInterval(poll);
       if (retry) clearTimeout(retry);
       operation?.cancel("Relay 正在关闭");
       operation = undefined;

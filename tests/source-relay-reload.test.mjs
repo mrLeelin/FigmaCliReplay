@@ -10,8 +10,30 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import WebSocket from "ws";
 import { writeRelayBuild } from "../scripts/relay_build_stamp.mjs";
+import { createSourceRelayReload } from "../dist/sourceRelayReload.js";
+import { RelayLogger } from "../dist/logging/relayLogger.js";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
+
+test("polling finds a new build even when the dist directory could not be watched", t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "relay-poll-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let restarts = 0;
+  const reload = createSourceRelayReload({
+    root, version: "1.0.2", supervised: () => true, activity: () => 0,
+    restart: () => restarts++, logger: new RelayLogger({ module: "test", emit: () => {} }),
+  });
+  t.after(() => reload.stop());
+  fs.mkdirSync(path.join(root, "dist"));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "1.0.3" }));
+  fs.writeFileSync(path.join(root, "dist/config.js"), 'export const SERVER_VERSION = "1.0.3";');
+  fs.writeFileSync(path.join(root, "dist/index.js"), "");
+  writeRelayBuild(root);
+  t.mock.timers.tick(10_000);
+  t.mock.timers.tick(250);
+  assert.equal(restarts, 1);
+});
 
 async function waitFor(f, message, timeout = 8000) {
   const deadline = Date.now() + timeout;
@@ -23,7 +45,7 @@ async function waitFor(f, message, timeout = 8000) {
   throw new Error(message);
 }
 
-test("opening the plugin only switches a complete idle local build, once, and the launcher recovers after a crash", { timeout: 25000 }, async t => {
+test("a build completed after plugin registration switches once when idle and the launcher recovers after a crash", { timeout: 25000 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "figma-relay-reload-"));
   assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
   const data = path.join(root, "data");
@@ -128,8 +150,8 @@ if (fixtureExists(fixtureBusyFile)) {
   assert.equal((await requestActivity(version)).pid, existing.pid);
   writeRelayBuild(root);
 
-  await Promise.all([openPlugin("first-window"), openPlugin("second-window")]);
   await waitFor(() => /"step":"activity".*"activeCount":1/.test(stderr), "old Relay did not wait for work");
+  await Promise.all([openPlugin("first-window"), openPlugin("second-window")]);
   assert.equal((await requestActivity(version)).pid, existing.pid);
   fs.unlinkSync(busyFile);
   const updated = await waitFor(() => requestActivity(newer), "new Relay did not start");
