@@ -966,7 +966,7 @@ def _extract_effect_section(payload: bytes, marker: bytes) -> Optional[bytes]:
         b"ChFX",
         b"ebbl",
         b"SoFi",
-        b"GrFl",
+        b"GrFlObjc",  # Bare GrFl also occurs as the paint type inside a gradient stroke.
         b"patternFill",
     )
     search_start = start + 32
@@ -3192,15 +3192,16 @@ def _generate_summary(
             if t.get("fillRuns"):
                 entry["fillRuns"] = t["fillRuns"]
             stroke = t.get("effects", {}).get("stroke")
+            stroke_color = (stroke or {}).get("color")
             entry["stroke"] = {
                 "enabled": stroke.get("enabled", False),
-                "r": stroke.get("color", {}).get("r", 0),
-                "g": stroke.get("color", {}).get("g", 0),
-                "b": stroke.get("color", {}).get("b", 0),
+                "r": stroke_color.get("r", 0),
+                "g": stroke_color.get("g", 0),
+                "b": stroke_color.get("b", 0),
                 "size": stroke.get("size", 0),
                 "opacity": stroke.get("opacity"),
                 "join": stroke.get("join"),
-            } if stroke else None
+            } if stroke and stroke_color else None
             drop_shadow = t.get("effects", {}).get("dropShadow")
             entry["dropShadow"] = {
                 "enabled": True,

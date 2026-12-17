@@ -61,6 +61,26 @@ def _text_info(effects, global_angle=None):
 
 
 class PsdSourceStateTests(unittest.TestCase):
+    def test_gradient_stroke_keeps_its_own_color_or_omits_unresolved_stroke(self):
+        for color in (None, _rgb(128, 88, 54)):
+            with self.subTest(has_color=color is not None):
+                settings = {
+                    b"PntT": Enumerated(b"FrFl", b"GrFl"),
+                    b"Opct": UnitFloat(100, b"#Prc"), b"Sz  ": UnitFloat(6, b"#Pxl"),
+                }
+                if color is not None:
+                    settings[b"Clr "] = color
+                text = _text_info(_effect_payload({b"FrFX": _overlay(b"FrFX", settings), b"GrFl": _gradient()}))
+                self.assertEqual(text["effects"]["stroke"]["size"], 6)
+                layer = {"index": 32, "mode": "text", "name": "Chapter", "text": text, "x": 0, "y": 0,
+                         "width": 100, "height": 50, "opacity": 255, "visible": True, "path": "text.png"}
+                summary = MODULE._generate_summary({"canvas": {"width": 100, "height": 50}, "layers": [layer]}, None)
+                stroke = summary["layers"][0]["stroke"]
+                if color is None:
+                    self.assertIsNone(stroke)
+                else:
+                    self.assertEqual((stroke["size"], stroke["r"], stroke["opacity"]), (6, 128 / 255, 1))
+
     def test_inner_shadow_uses_global_light_only_when_requested(self):
         resources = (b"8BIM" + struct.pack(">H4sI2s", 1000, bytes([2]) + b"ab", 1, b"x")
                      + b"8BIM" + struct.pack(">HHIi", 1037, 0, 4, -45))
